@@ -5,7 +5,7 @@ import json
 from collections import Counter, defaultdict
 
 from flask import current_app
-from sqlalchemy import or_, text
+from sqlalchemy import bindparam, or_, text
 from sqlalchemy.exc import IntegrityError
 
 from models import db, User
@@ -1494,6 +1494,35 @@ def _load_gaizao_ladder_keys(ladder_keys):
     return result
 
 
+def _load_ledger_price_terms(ladder_keys):
+    """按梯号批量读取台账 AA 列价格条款；同梯号多行时取合同额最大的主行。"""
+    keys = sorted({key for key in (canonical_ladder(value) for value in ladder_keys) if key})
+    if not keys:
+        return {}
+    statement = text(
+        "SELECT ladder_no, price_term, contract_amount_rmb "
+        "FROM cc_ledger_contract WHERE source = 'ledger' AND ladder_no IN :keys"
+    ).bindparams(bindparam('keys', expanding=True))
+    result = {}
+    amounts = {}
+    try:
+        for start in range(0, len(keys), 500):
+            chunk = keys[start:start + 500]
+            rows = db.session.execute(statement, {'keys': chunk}).mappings().all()
+            for row in rows:
+                ladder = canonical_ladder(row.get('ladder_no'))
+                if not ladder:
+                    continue
+                amount = row.get('contract_amount_rmb') or 0
+                if ladder not in result or amount > amounts.get(ladder, float('-inf')):
+                    result[ladder] = normalize_text(row.get('price_term'))
+                    amounts[ladder] = amount
+    except Exception:
+        db.session.rollback()
+        return {}
+    return result
+
+
 def query_tracking(user, filters=None):
     if not can_full_view(user):
         raise PermissionError('当前账号无全量明细权限')
@@ -1568,6 +1597,10 @@ def query_tracking(user, filters=None):
         if actual_end and (not actual or actual > actual_end):
             continue
         result.append(data)
+
+    price_terms = _load_ledger_price_terms(row['ladder_key'] for row in result)
+    for row in result:
+        row['price_term'] = price_terms.get(row['ladder_key'], '')
 
     def sort_key(row):
         expected = row.get('expected_ship_date')
@@ -1694,7 +1727,7 @@ def export_tracking(user, filters=None):
     sheet = workbook.active
     sheet.title = '发货明细'
     headers = [
-        '大区', '模块', '合同号', '梯号', '项目名称', '台数', '金额(万元)', '数据来源', '填报人',
+        '大区', '模块', '合同号', '梯号', '项目名称', '台数', '金额(万元)', '价格条款', '数据来源', '填报人',
         '排产完工日期', '整梯发货日期', '预计发货日期', '实际发货日期',
         '实际发货日期来源', '订舱状态', '订舱审核状态', '回款比例', '备注',
     ]
@@ -1725,6 +1758,7 @@ def export_tracking(user, filters=None):
             row['region'], row['module_name'], row['contract_no'], row['ladder_no'],
             row['project_name'],
             _excel_number(row['unit_count']), _excel_number(row['amount_wan']),
+            row.get('price_term') or '',
             row['source_label'], row['reporter'],
             _excel_date(row['schedule_finish_date']), _excel_date(row['whole_ship_date']),
             _excel_date(row['expected_ship_date']), _excel_date(row['actual_ship_date']),
@@ -1747,25 +1781,25 @@ def export_tracking(user, filters=None):
             if fill is not None:
                 cell.fill = fill
         if shipped:
-            sheet.cell(excel_row, 13).font = shipped_font
+            sheet.cell(excel_row, 14).font = shipped_font
 
-    widths = [8, 18, 16, 22, 30, 8, 12, 11, 10, 13, 13, 13, 13, 14, 10, 12, 12, 30]
+    widths = [8, 18, 16, 22, 30, 8, 12, 12, 11, 10, 13, 13, 13, 13, 14, 10, 12, 12, 30]
     for index, width in enumerate(widths, 1):
         sheet.column_dimensions[get_column_letter(index)].width = width
     for excel_row in range(2, sheet.max_row + 1):
-        for column in (10, 11, 12, 13):
+        for column in (11, 12, 13, 14):
             sheet.cell(excel_row, column).number_format = 'yyyy-mm-dd'
             sheet.cell(excel_row, column).alignment = Alignment(
                 horizontal='center', vertical='center'
             )
         sheet.cell(excel_row, 6).number_format = '0.##'
         sheet.cell(excel_row, 7).number_format = '#,##0.00'
-        sheet.cell(excel_row, 17).number_format = '0.00%'
-        sheet.cell(excel_row, 18).alignment = Alignment(
+        sheet.cell(excel_row, 18).number_format = '0.00%'
+        sheet.cell(excel_row, 19).alignment = Alignment(
             vertical='top', wrap_text=True
         )
     sheet.freeze_panes = 'E2'
-    sheet.auto_filter.ref = 'A1:R%d' % sheet.max_row
+    sheet.auto_filter.ref = 'A1:S%d' % sheet.max_row
     sheet.sheet_view.showGridLines = False
 
     # 汇总页：先看总数和颜色含义，再回到明细逐行核对。

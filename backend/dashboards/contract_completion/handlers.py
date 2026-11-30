@@ -124,6 +124,10 @@ def parse_ledger_contracts(file_path: str) -> dict:
         col_schedule_finish_date = header_map.get('排产完工日期')
         col_delivery_date = _h('组A日期', '实际发货日期', '实际发运日期')
         col_whole_ship_date = _h('整梯发货日期')
+        col_price_term = _h('价格条款')
+        # 业务明确按台账 AA 列取价格条款；表头缺失时按第 27 列（AA）兜底。
+        if col_price_term is None and len(header_row) >= 27:
+            col_price_term = 27
         col_payment_ratio = _h(
             '已回款比例（原币）', '已回款比例(原币)', '回款比例（原币）', '回款比例(原币)',
         )
@@ -142,6 +146,7 @@ def parse_ledger_contracts(file_path: str) -> dict:
             (header_map.get('台数'),                'unit_count',            'int'),
             (header_map.get('汇率'),                'exchange_rate',         'float'),
             (header_map.get('合同额（人民币）'),    'contract_amount_rmb',   'float'),
+            (col_price_term,                         'price_term',            'str'),
             (col_payment_ratio,                      'payment_ratio',         'float'),
             (header_map.get('梯种'),                'elevator_type',         'str'),
             (_h('梯型', '类型'),                    'elevator_class',        'str'),

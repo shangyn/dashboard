@@ -31,6 +31,9 @@
     <el-table-column v-if="optionalColumns.includes('amount')" label="金额(万元)" width="90" align="right">
       <template #default="{ row }">{{ row.amount_wan ?? '—' }}</template>
     </el-table-column>
+    <el-table-column prop="price_term" label="价格条款" width="100" align="center" show-overflow-tooltip>
+      <template #default="{ row }">{{ row.price_term || '—' }}</template>
+    </el-table-column>
     <el-table-column v-if="optionalColumns.includes('schedule')" label="排产完工日期" width="110" align="center">
       <template #default="{ row }">{{ row.schedule_finish_date || '—' }}</template>
     </el-table-column>
