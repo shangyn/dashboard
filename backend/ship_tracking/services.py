@@ -1617,6 +1617,9 @@ def query_tracking(user, filters=None):
     gaizao_keys = _load_gaizao_ladder_keys(
         row['ladder_key'] for row in result
     )
+    for row in result:
+        if row['ladder_key'] in gaizao_keys:
+            row['unit_count'] = 0
     stat_rows = [row for row in result if row['ladder_key'] not in gaizao_keys]
     shipped_rows = [row for row in stat_rows if row['status'] == 'shipped']
     target_end = fill_window()['end']
