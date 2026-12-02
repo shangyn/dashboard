@@ -109,14 +109,14 @@
         <el-table-column prop="project_name" label="项目名称" min-width="140" show-overflow-tooltip />
         <el-table-column prop="unit_count" label="台数" width="55" align="right" />
         <el-table-column prop="amount_wan" label="金额(万元)" width="90" align="right" />
-        <el-table-column label="订舱状态" width="96" align="center">
+        <el-table-column label="是否申请订舱" width="112" align="center">
           <template #default="{ row }">
             <el-tag
               size="small"
-              :type="row.booking_status === '已订舱' ? 'success' : 'info'"
+              :type="row.booking_applied === '是' ? 'success' : 'info'"
               effect="plain"
             >
-              {{ row.booking_status || '未订舱' }}
+              {{ row.booking_applied || '否' }}
             </el-tag>
           </template>
         </el-table-column>
@@ -212,15 +212,34 @@
         <el-table-column prop="project_name" label="项目名称" min-width="200" show-overflow-tooltip />
         <el-table-column prop="module_name" label="模块" width="150" />
         <el-table-column prop="expected_ship_date" label="预计发货日期" width="126" align="center" />
-        <el-table-column label="订舱状态" width="96" align="center">
+        <el-table-column label="是否申请订舱" width="112" align="center">
           <template #default="{ row }">
             <el-tag
               size="small"
-              :type="row.booking_status === '已订舱' ? 'success' : 'info'"
+              :type="row.booking_applied === '是' ? 'success' : 'info'"
               effect="plain"
             >
-              {{ row.booking_status || '未订舱' }}
+              {{ row.booking_applied || '否' }}
             </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="是否订舱成功" width="116" align="center">
+          <template #default="{ row }">
+            <el-tag
+              size="small"
+              :type="row.booking_success === '是' ? 'success' : 'info'"
+              effect="plain"
+            >
+              {{ row.booking_success || '否' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="船期" width="100" align="center" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.shipping_schedule || '—' }}</template>
+        </el-table-column>
+        <el-table-column label="回款比例" width="92" align="center">
+          <template #default="{ row }">
+            <span :class="paymentRatioClass(row)">{{ row.payment_ratio_label || '—' }}</span>
           </template>
         </el-table-column>
         <el-table-column prop="committed_by_name" label="填报人" width="90" align="center" />
@@ -482,6 +501,13 @@ function statusTagType(status) {
   if (status === 'pending') return 'warning'
   if (status === 'removed') return 'info'
   return 'primary'
+}
+
+function paymentRatioClass(row) {
+  if (row.payment_ratio === null || row.payment_ratio === undefined) return 'st-ratio-missing'
+  if (row.payment_ratio >= 1) return 'st-ratio-full'
+  if (row.payment_ratio > 0) return 'st-ratio-partial'
+  return 'st-ratio-zero'
 }
 
 function formatLocalDate(date) {
@@ -866,6 +892,10 @@ onMounted(async () => {
 .st-remark-text { color: #475569; font-size: 12px; line-height: 1.4; white-space: pre-wrap; word-break: break-word; }
 .st-remark-target { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; color: #334155; }
 .st-remark-target span { color: #64748b; font-size: 12px; }
+.st-ratio-full { color: #15803d; font-weight: 700; }
+.st-ratio-partial { color: #d97706; font-weight: 700; }
+.st-ratio-zero { color: #64748b; }
+.st-ratio-missing { color: #94a3b8; }
 .st-pager { margin-top: 14px; justify-content: flex-end; }
 @media (max-width: 760px) {
   .st-page { padding: 12px; }

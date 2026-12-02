@@ -15,7 +15,7 @@ class ImportBatch(db.Model):
     __tablename__ = 'st_import_batch'
 
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)
-    data_type = db.Column(db.String(20), index=True, nullable=False)   # plan / plan_forecast / booking
+    data_type = db.Column(db.String(20), index=True, nullable=False)   # plan / plan_forecast / booking / shipping
     plan_month = db.Column(db.String(7), index=True, default='')
     version = db.Column(db.Integer, default=0)
     filename = db.Column(db.String(300), default='')
@@ -179,6 +179,7 @@ class TrackingItem(db.Model):
     booking_audit_status = db.Column(db.String(20), default='')
     booking_record_count = db.Column(db.Integer, default=0)
     booking_last_date = db.Column(db.Date, nullable=True)
+    shipping_schedule = db.Column(db.String(100), default='')
 
     source_kind = db.Column(db.String(30), default='plan')  # plan / actual_only / manual
     data_flags = db.Column(db.Text, default='[]')

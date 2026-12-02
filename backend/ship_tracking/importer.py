@@ -133,6 +133,7 @@ def _clean_plan_row(row, row_number, ledger, seen, columns):
     reporter = _field(row, columns, 'reporter')
     source = _field(row, columns, 'source')
     remark = _field(row, columns, 'remark')
+    shipping_schedule = _shipping_schedule_text(_field(row, columns, 'shipping_schedule'))
     business_expected_raw = _field(row, columns, 'business_expected')
     seven_day_raw = _field(row, columns, 'seven_day')
     business_date = parse_excel_date(business_expected_raw)
@@ -171,15 +172,16 @@ def _clean_plan_row(row, row_number, ledger, seen, columns):
             issues.append(_issue(row_number, 'warning', 'missing_project', '缺少项目名称', row, columns))
     if not reporter:
         reporter = normalize_text(ledger_row.get('salesperson'))
-    amount_rmb = parse_number(ledger_row.get('contract_amount_rmb'))
+    amount_rmb = None
+    amount_wan = parse_number(_field(row, columns, 'amount_wan'))
+    if amount_wan is not None and amount_wan > 0:
+        amount_rmb = amount_wan * 10000.0
     if amount_rmb is None:
         contract_amount = parse_number(_field(row, columns, 'contract_amount_rmb'))
         if contract_amount is not None and contract_amount > 0:
             amount_rmb = contract_amount
     if amount_rmb is None:
-        amount_wan = parse_number(_field(row, columns, 'amount_wan'))
-        if amount_wan is not None and amount_wan > 0:
-            amount_rmb = amount_wan * 10000.0
+        amount_rmb = parse_number(ledger_row.get('contract_amount_rmb'))
     if amount_rmb is None:
         amount_rmb = 0.0
     raw_letters = sorted(set(row) | set(columns.letters().values()), key=column_index)
@@ -205,6 +207,7 @@ def _clean_plan_row(row, row_number, ledger, seen, columns):
             'source': source,
             'reporter': reporter,
             'remark': remark,
+            'shipping_schedule': shipping_schedule,
             # 排产完工 / 整梯发货只取台账；计划 Excel 的日期不参与。
             'schedule_finish_date': parse_excel_date(ladder_ledger_row.get('schedule_finish_date')),
             'whole_ship_date': parse_excel_date(ladder_ledger_row.get('whole_ship_date')),
@@ -284,6 +287,7 @@ def parse_plan_file(path, plan_month):
         'missing_project': sum(1 for item in items if 'missing_project' in item['data_flags']),
         'expected_with_date': sum(1 for item in items if item['original_expected_ship_date']),
         'remark_count': sum(1 for item in items if item.get('remark')),
+        'shipping_schedule_count': sum(1 for item in items if item.get('shipping_schedule')),
         'header': columns.to_dict(),
     }
     return items, issues, summary
@@ -319,6 +323,7 @@ def _has_activity(row):
         or row.actual_ship_date
         or (row.booking_status or '') == '已订舱'
         or (row.booking_record_count or 0) > 0
+        or normalize_text(getattr(row, 'shipping_schedule', ''))
         or (row.commit_status or '') == 'committed'
         or row.source_kind == 'manual'
         or 'manual_added' in row.flags()
@@ -341,6 +346,8 @@ def _plan_diff(items, overwrite_expected=False):
     booked_absent = []
     remark_imported = []
     remark_conflicts = []
+    shipping_filled = []
+    shipping_overwritten = []
     admin_removed_skipped = []
     unchanged = 0
     for key, item in new_by_key.items():
@@ -364,6 +371,15 @@ def _plan_diff(items, overwrite_expected=False):
                 'old': current_remark,
                 'new': file_remark,
             })
+        file_shipping = normalize_text(item.get('shipping_schedule'))
+        current_shipping = normalize_text(getattr(row, 'shipping_schedule', ''))
+        shipping_changed_this = bool(file_shipping and file_shipping != current_shipping)
+        if shipping_changed_this:
+            entry = {'ladder_key': key, 'old': current_shipping, 'new': file_shipping}
+            if current_shipping:
+                shipping_overwritten.append(entry)
+            else:
+                shipping_filled.append(entry)
         old_expected = (
             row.expected_ship_date or row.committed_expected_ship_date
             or row.original_expected_ship_date
@@ -412,7 +428,8 @@ def _plan_diff(items, overwrite_expected=False):
                 'new': item.get('module_name') or '',
             })
         if (old_expected == effective_expected and not module_changed_this
-                and not remark_imported_this and row.plan_status == 'active'):
+                and not remark_imported_this and not shipping_changed_this
+                and row.plan_status == 'active'):
             unchanged += 1
     for key, row in current.items():
         if row.plan_status != 'active' or key in new_by_key:
@@ -438,6 +455,9 @@ def _plan_diff(items, overwrite_expected=False):
         'booked_absent_count': len(booked_absent),
         'remark_imported_count': len(remark_imported),
         'remark_conflict_count': len(remark_conflicts),
+        'shipping_filled_count': len(shipping_filled),
+        'shipping_overwritten_count': len(shipping_overwritten),
+        'shipping_changed_count': len(shipping_filled) + len(shipping_overwritten),
         'admin_removed_skipped_count': len(admin_removed_skipped),
         # 兼容旧前端字段：默认保留后不会再有「已实发/已订舱后移除」。
         'shipped_removed_count': 0,
@@ -455,6 +475,8 @@ def _plan_diff(items, overwrite_expected=False):
         'booked_absent_sample': booked_absent[:80],
         'remark_imported_sample': remark_imported[:80],
         'remark_conflict_sample': remark_conflicts[:80],
+        'shipping_filled_sample': shipping_filled[:80],
+        'shipping_overwritten_sample': shipping_overwritten[:80],
         'admin_removed_skipped_sample': admin_removed_skipped[:80],
         'shipped_removed_sample': [],
         'booked_removed_sample': [],
@@ -598,6 +620,8 @@ def commit_plan_import(batch_id, user, force=False, overwrite_expected=False,
     changed_keys = []
     remark_overwritten_count = 0
     expected_overwritten_count = 0
+    shipping_filled_count = 0
+    shipping_overwritten_count = 0
     skipped_admin_removed = 0
     for key, item in new_by_key.items():
         expected = _parse_iso_date(item.get('original_expected_ship_date'))
@@ -627,6 +651,7 @@ def commit_plan_import(batch_id, user, force=False, overwrite_expected=False,
                 expected_ship_date=expected,
                 commit_status='unplanned',
                 booking_status='未订舱',
+                shipping_schedule=normalize_text(item.get('shipping_schedule')),
                 source_kind='plan',
                 business_remark=item.get('remark') or '',
             )
@@ -652,6 +677,7 @@ def commit_plan_import(batch_id, user, force=False, overwrite_expected=False,
             'amount_rmb': row.amount_rmb,
             'plan_status': row.plan_status,
             'business_remark': row.business_remark or '',
+            'shipping_schedule': row.shipping_schedule or '',
         }
         old_expected = row.original_expected_ship_date
         file_expected = expected
@@ -702,7 +728,14 @@ def commit_plan_import(batch_id, user, force=False, overwrite_expected=False,
         # 文件没给台数时保留已有台数，不能把已有值重置成解析默认值 1。
         if item.get('unit_explicit'):
             row.unit_count = float(item.get('unit_count') or row.unit_count or 1)
-        row.amount_rmb = float(item.get('amount_rmb') or row.amount_rmb or 0)
+        file_amount = float(item.get('amount_rmb') or 0)
+        current_amount = float(row.amount_rmb or 0)
+        amount_matches_export = bool(
+            current_amount > 0 and file_amount > 0
+            and abs(file_amount - round(current_amount / 10000.0, 2) * 10000.0) <= 50.0
+        )
+        if not amount_matches_export:
+            row.amount_rmb = file_amount or current_amount or 0
         row.source = item.get('source') or row.source
         row.reporter = item.get('reporter') or row.reporter
         file_remark = normalize_text(item.get('remark'))
@@ -717,6 +750,14 @@ def commit_plan_import(batch_id, user, force=False, overwrite_expected=False,
         elif file_remark and not current_remark:
             # 默认只补空，避免重导覆盖业务填写。
             row.business_remark = file_remark
+        file_shipping = normalize_text(item.get('shipping_schedule'))
+        current_shipping = normalize_text(row.shipping_schedule)
+        if file_shipping and file_shipping != current_shipping:
+            if current_shipping:
+                shipping_overwritten_count += 1
+            else:
+                shipping_filled_count += 1
+            row.shipping_schedule = file_shipping
         new_raw = normalize_text(item.get('business_expected_raw'))
         if new_raw and (overwrite_expected or not row.business_expected_raw):
             row.business_expected_raw = new_raw
@@ -765,6 +806,7 @@ def commit_plan_import(batch_id, user, force=False, overwrite_expected=False,
             old['unit_count'] != row.unit_count,
             old['amount_rmb'] != row.amount_rmb,
             old['business_remark'] != (row.business_remark or ''),
+            old['shipping_schedule'] != (row.shipping_schedule or ''),
             old['plan_status'] != 'active',
         ])
         if changed:
@@ -779,6 +821,7 @@ def commit_plan_import(batch_id, user, force=False, overwrite_expected=False,
                        'unit_count': row.unit_count,
                        'amount_rmb': row.amount_rmb,
                        'business_remark': row.business_remark or '',
+                       'shipping_schedule': row.shipping_schedule or '',
                    })
 
     preserved_absent = []
@@ -823,12 +866,16 @@ def commit_plan_import(batch_id, user, force=False, overwrite_expected=False,
                'expected_overwritten_count': expected_overwritten_count,
                'overwrite_remark': overwrite_remark,
                'remark_overwritten_count': remark_overwritten_count,
+               'shipping_filled_count': shipping_filled_count,
+               'shipping_overwritten_count': shipping_overwritten_count,
                'skipped_admin_removed': skipped_admin_removed,
            })
     db.session.commit()
     try:
         from ship_tracking.sync import sync_tracking_dates
-        sync_result = sync_tracking_dates(user, source='plan_commit')
+        sync_result = sync_tracking_dates(
+            user, source='plan_commit', sync_payment_ratio=False
+        )
     except Exception as exc:
         sync_result = {'ok': False, 'message': str(exc)}
     return {
@@ -840,6 +887,8 @@ def commit_plan_import(batch_id, user, force=False, overwrite_expected=False,
         'changed_count': len(set(changed_keys)),
         'expected_overwritten_count': expected_overwritten_count,
         'remark_overwritten_count': remark_overwritten_count,
+        'shipping_filled_count': shipping_filled_count,
+        'shipping_overwritten_count': shipping_overwritten_count,
         'skipped_admin_removed': skipped_admin_removed,
         'preserved_absent_count': len(preserved_absent),
         'sync': sync_result,
@@ -1318,7 +1367,9 @@ def commit_forecast_import(batch_id, user):
     db.session.commit()
     try:
         from ship_tracking.sync import sync_tracking_dates
-        sync_result = sync_tracking_dates(user, source='forecast_commit')
+        sync_result = sync_tracking_dates(
+            user, source='forecast_commit', sync_payment_ratio=False
+        )
     except Exception as exc:
         sync_result = {'ok': False, 'message': str(exc)}
     return {
@@ -1506,6 +1557,344 @@ def commit_carryover(batch_id, user):
         'skipped_missing': skipped_missing,
         'skipped_existing': skipped_existing,
         'skipped_admin_removed': skipped_admin_removed,
+    }
+
+
+SHIPPING_CONTRACT_RE = re.compile(r'(?:DHT|DYT)[A-Z0-9-]+', re.IGNORECASE)
+SHIPPING_LADDER_RE = re.compile(r'\d+\s*#?\s*(?:[-~～至]\s*\d+\s*#?)?')
+
+
+def _shipping_contracts(value):
+    text = str(value or '').replace('\u3000', ' ')
+    result = []
+    for token in SHIPPING_CONTRACT_RE.findall(text.upper()):
+        token = canonical_ladder(token)
+        if token and token not in result:
+            result.append(token)
+    return result
+
+
+def _shipping_chunks(value):
+    text = str(value or '').replace('\r\n', '\n').replace('\r', '\n')
+    text = text.replace('\u3000', ' ')
+    lines = [normalize_text(line) for line in text.split('\n') if normalize_text(line)]
+    if len(lines) > 1:
+        return lines
+    if not text.strip():
+        return []
+    # 合同号与梯号可能挤在同一行，用两个及以上空格分隔多组值。
+    parts = [normalize_text(part) for part in re.split(r'\s{2,}', text.strip()) if normalize_text(part)]
+    return parts or [normalize_text(text)]
+
+
+def _shipping_chunk_expression(value):
+    text = normalize_text(value).replace('＃', '#').replace('－', '-')
+    tokens = []
+    for match in SHIPPING_LADDER_RE.findall(text):
+        token = normalize_text(match)
+        if token and token not in tokens:
+            tokens.append(token)
+    return ','.join(tokens)
+
+
+def _expand_shipping_ladders(contract_no, chunk):
+    result = []
+    contract_key = canonical_ladder(contract_no)
+    for token in _shipping_chunk_expression(chunk).split(','):
+        if not token:
+            continue
+        for ladder in expand_ladder_ranges(token, contract_no=contract_no):
+            key = canonical_ladder(ladder)
+            # D 列常只写 1# / 436#，需补上 C 列合同号，才能命中计划梯号。
+            if contract_key and '/' not in key:
+                key = '%s/%s' % (contract_key, key)
+            if key and key not in result:
+                result.append(key)
+    return result
+
+
+def _shipping_schedule_text(value):
+    text = normalize_text(value).lstrip(chr(39)).strip()
+    if not text:
+        return ''
+    if re.fullmatch(r'\d{1,2}[./]\d{1,2}', text):
+        return text
+    parsed = parse_excel_date(value)
+    return parsed.isoformat() if parsed else text
+
+
+def parse_shipping_file(path):
+    rows = []
+    issues = []
+    keys = set()
+    etd_count = 0
+    railroad_count = 0
+    blank_schedule_count = 0
+    for row_number, row in read_sheet_rows(path, min_row=2):
+        contract_text = _pick(row, 'C')
+        ladder_text = _pick(row, 'D')
+        etd_text = _shipping_schedule_text(row.get('S'))
+        remark = _pick(row, 'T')
+        if not any([contract_text, ladder_text, etd_text, remark]):
+            continue
+        contracts = _shipping_contracts(contract_text)
+        chunks = _shipping_chunks(row.get('D'))
+        if not contracts:
+            issues.append(_issue(row_number, 'warning', 'shipping_missing_contract',
+                                 '船期行缺少可识别的合同号，未参与匹配', row))
+            continue
+        if not chunks:
+            issues.append(_issue(row_number, 'warning', 'shipping_missing_ladder',
+                                 '船期行缺少梯号，未参与匹配', row))
+            continue
+        pairs = []
+        if len(contracts) == 1:
+            pairs = [(contracts[0], ' '.join(chunks))]
+        elif len(chunks) <= 1:
+            for contract_no in contracts:
+                pairs.append((contract_no, chunks[0]))
+        else:
+            for index, contract_no in enumerate(contracts):
+                if index >= len(chunks):
+                    issues.append(_issue(
+                        row_number, 'warning', 'shipping_contract_ladder_mismatch',
+                        '合同号「%s」没有对应的梯号段，未参与匹配' % contract_no, row,
+                    ))
+                    continue
+                pairs.append((contract_no, chunks[index]))
+            for index in range(len(contracts), len(chunks)):
+                issues.append(_issue(
+                    row_number, 'warning', 'shipping_contract_ladder_mismatch',
+                    '梯号段「%s」没有对应的合同号，未参与匹配' % chunks[index], row,
+                ))
+        ladders = []
+        ladder_contracts = {}
+        for contract_no, chunk in pairs:
+            for ladder in _expand_shipping_ladders(contract_no, chunk):
+                if ladder not in ladder_contracts:
+                    ladder_contracts[ladder] = contract_no
+                    ladders.append(ladder)
+        if not ladders:
+            issues.append(_issue(row_number, 'warning', 'shipping_unparsed_ladder',
+                                 '船期行梯号无法展开，未参与匹配', row))
+            continue
+        if etd_text:
+            schedule = etd_text
+            etd_count += len(ladders)
+        elif remark == '铁路班列':
+            schedule = '铁路班列'
+            railroad_count += len(ladders)
+        else:
+            schedule = ''
+            blank_schedule_count += len(ladders)
+            issues.append(_issue(row_number, 'info', 'shipping_schedule_blank',
+                                 '船期和铁路班列均为空，本次不更新船期', row))
+        for ladder in ladders:
+            keys.add(ladder)
+            rows.append({
+                'row_number': row_number,
+                'ladder_key': ladder,
+                'contract_no': ladder_contracts.get(ladder, ''),
+                'ladder_raw': ladder_text,
+                'shipping_schedule': schedule,
+                'etd': etd_text,
+                'remark': remark,
+            })
+    summary = {
+        'row_count': len(rows),
+        'unique_ladder_count': len(keys),
+        'etd_count': etd_count,
+        'railroad_count': railroad_count,
+        'blank_schedule_count': blank_schedule_count,
+        'warning_count': sum(1 for issue in issues if issue.get('severity') == 'warning'),
+    }
+    return rows, issues, summary
+
+
+def _shipping_aggregates(rows):
+    result = {}
+    conflicts = []
+    for row in rows:
+        key = canonical_ladder(row.get('ladder_key'))
+        schedule = normalize_text(row.get('shipping_schedule'))
+        if not key or not schedule:
+            continue
+        if key in result and result[key] != schedule:
+            conflicts.append({'ladder_key': key, 'old': result[key], 'new': schedule})
+        result[key] = schedule
+    return result, conflicts
+
+
+def preview_shipping_import(path, filename, user):
+    if not can_import(user):
+        raise PermissionError('无导入权限')
+    rows, issues, parsed_summary = parse_shipping_file(path)
+    if not rows:
+        raise ValueError('未读取到船期数据，请确认 C 列合同号、D 列梯号是否存在')
+    aggregates, conflicts = _shipping_aggregates(rows)
+    for conflict in conflicts:
+        issues.append({
+            'row_number': None,
+            'severity': 'warning',
+            'code': 'shipping_schedule_conflict',
+            'message': '梯号「%s」在同一文件中有多个船期，已按后出现值「%s」处理' %
+                       (conflict['ladder_key'], conflict['new']),
+            'raw': conflict,
+        })
+    tracking = {
+        row.ladder_key: row for row in TrackingItem.query.filter(
+            TrackingItem.admin_removed.is_(False)
+        ).all()
+    }
+    matched = []
+    unmatched = []
+    filled = 0
+    overwritten = 0
+    unchanged = 0
+    for key, schedule in aggregates.items():
+        row = tracking.get(key)
+        if row is None:
+            unmatched.append(key)
+            continue
+        matched.append(key)
+        current = normalize_text(getattr(row, 'shipping_schedule', ''))
+        if current == schedule:
+            unchanged += 1
+        elif current:
+            overwritten += 1
+        else:
+            filled += 1
+    for key in unmatched[:200]:
+        issues.append({
+            'row_number': None,
+            'severity': 'warning',
+            'code': 'shipping_unmatched_ladder',
+            'message': '梯号「%s」不在当前发货明细中，未参与匹配' % key,
+            'raw': {},
+        })
+    file_hash = file_sha256(path)
+    duplicate_import = ImportBatch.query.filter_by(
+        data_type='shipping', file_hash=file_hash, status='committed'
+    ).order_by(ImportBatch.id.desc()).first()
+    version = (db.session.query(func.max(ImportBatch.version)).filter(
+        ImportBatch.data_type == 'shipping',
+        ImportBatch.status == 'committed',
+    ).scalar() or 0) + 1
+    summary = dict(parsed_summary)
+    summary.update({
+        'matched_plan_count': len(matched),
+        'unmatched_plan_count': len(unmatched),
+        'fill_count': filled,
+        'overwrite_count': overwritten,
+        'unchanged_count': unchanged,
+        'conflict_count': len(conflicts),
+        'unmatched_sample': unmatched[:80],
+        'matched_sample': matched[:80],
+        'duplicate_import_batch_id': duplicate_import.id if duplicate_import else None,
+        'duplicate_import': bool(duplicate_import),
+    })
+    summary['warning_count'] = sum(1 for issue in issues if issue.get('severity') == 'warning')
+    batch = ImportBatch(
+        data_type='shipping',
+        plan_month=default_month(),
+        version=version,
+        filename=os.path.basename(filename),
+        file_hash=file_hash,
+        status='preview',
+        row_count=parsed_summary['row_count'],
+        unique_count=parsed_summary['unique_ladder_count'],
+        duplicate_count=len(conflicts),
+        warning_count=summary['warning_count'],
+        error_count=0,
+        summary_json=_dump(summary),
+        payload_json=_dump(rows),
+        created_by=user.id,
+        created_by_name=user.real_name or user.username,
+    )
+    db.session.add(batch)
+    db.session.flush()
+    _store_issues(batch.id, issues)
+    db.session.commit()
+    result = batch.to_dict()
+    result['issues'] = [dict(issue, id=None) for issue in issues[:300]]
+    result['issue_total'] = len(issues)
+    return result
+
+
+def commit_shipping_import(batch_id, user, force=False):
+    if not can_import(user):
+        raise PermissionError('无导入权限')
+    batch = db.session.get(ImportBatch, batch_id)
+    if not batch or batch.data_type != 'shipping':
+        raise ValueError('导入批次不存在')
+    if batch.status == 'committed':
+        raise ValueError('该批次已提交，不能重复提交')
+    if batch.status == 'superseded':
+        raise ValueError('该批次已被新版本替代')
+    duplicate = ImportBatch.query.filter(
+        ImportBatch.id != batch.id,
+        ImportBatch.data_type == 'shipping',
+        ImportBatch.file_hash == batch.file_hash,
+        ImportBatch.status == 'committed',
+    ).first()
+    if duplicate and not force:
+        raise ValueError('相同船期文件已导入过，如确认重新导入，请勾选强制执行')
+    previous = ImportBatch.query.filter(
+        ImportBatch.id != batch.id,
+        ImportBatch.data_type == 'shipping',
+        ImportBatch.status == 'committed',
+    ).order_by(ImportBatch.version.desc()).first()
+    if previous:
+        batch.version = max(batch.version or 0, (previous.version or 0) + 1)
+    rows = _loads(batch.payload_json, [])
+    aggregates, conflicts = _shipping_aggregates(rows)
+    if not aggregates:
+        raise ValueError('批次没有可更新的非空船期')
+    tracking = {
+        row.ladder_key: row for row in TrackingItem.query.all()
+    }
+    updated = 0
+    unchanged = 0
+    skipped_not_found = 0
+    skipped_admin_removed = 0
+    for key, schedule in aggregates.items():
+        row = tracking.get(key)
+        if row is None:
+            skipped_not_found += 1
+            continue
+        if getattr(row, 'admin_removed', False):
+            skipped_admin_removed += 1
+            continue
+        current = normalize_text(getattr(row, 'shipping_schedule', ''))
+        if current == schedule:
+            unchanged += 1
+            continue
+        row.shipping_schedule = schedule
+        updated += 1
+        _audit(user, 'shipping', 'update_schedule', key, batch_id=batch.id,
+               old_values={'shipping_schedule': current},
+               new_values={'shipping_schedule': schedule})
+    if previous:
+        previous.status = 'superseded'
+    batch.status = 'committed'
+    batch.committed_by = user.id
+    batch.committed_by_name = user.real_name or user.username
+    batch.committed_at = dt.datetime.now()
+    _audit(user, 'import', 'commit_shipping', batch_id=batch.id,
+           new_values={'matched_plan_count': len(aggregates) - skipped_not_found - skipped_admin_removed,
+                       'updated_count': updated,
+                       'conflict_count': len(conflicts), 'row_count': len(rows)})
+    db.session.commit()
+    return {
+        'batch_id': batch.id,
+        'row_count': len(rows),
+        'unique_count': batch.unique_count,
+        'matched_plan_count': len(aggregates) - skipped_not_found - skipped_admin_removed,
+        'updated_count': updated,
+        'unchanged_count': unchanged,
+        'skipped_not_found': skipped_not_found,
+        'skipped_admin_removed': skipped_admin_removed,
+        'conflict_count': len(conflicts),
     }
 
 

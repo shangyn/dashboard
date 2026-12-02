@@ -109,6 +109,11 @@ def _ensure_tracking_columns():
         ))
         db.session.commit()
         payment_ratio_added = True
+    if 'shipping_schedule' not in columns:
+        db.session.execute(text(
+            'ALTER TABLE st_tracking_item ADD COLUMN shipping_schedule VARCHAR(100)'
+        ))
+        db.session.commit()
     if 'business_remark' not in columns:
         db.session.execute(text(
             'ALTER TABLE st_tracking_item ADD COLUMN business_remark TEXT'

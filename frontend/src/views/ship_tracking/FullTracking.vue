@@ -4,7 +4,7 @@
       <div class="st-hero-main">
         <h2 class="st-title">发货梯号明细</h2>
         <div class="st-subtitle">
-          <span>全量计划、实际发货与订舱状态</span>
+          <span>全量计划、实际发货与订舱船期状态</span>
           <el-tag size="small" effect="plain" type="info">{{ context.role_name }}</el-tag>
         </div>
       </div>
@@ -39,9 +39,13 @@
           >
             <el-option v-for="item in statusOptions" :key="item.value" :label="item.label" :value="item.value" />
           </el-select>
-          <el-select v-model="filters.booking_status" size="small" clearable placeholder="订舱状态" style="width: 108px">
-            <el-option label="已订舱" value="已订舱" />
-            <el-option label="未订舱" value="未订舱" />
+          <el-select v-model="filters.booking_applied" size="small" clearable placeholder="是否申请订舱" style="width: 124px">
+            <el-option label="是" value="是" />
+            <el-option label="否" value="否" />
+          </el-select>
+          <el-select v-model="filters.booking_success" size="small" clearable placeholder="是否订舱成功" style="width: 124px">
+            <el-option label="是" value="是" />
+            <el-option label="否" value="否" />
           </el-select>
           <el-select v-model="filters.actual_ship_source" size="small" clearable placeholder="实际发货来源" style="width: 132px">
             <el-option label="台账" value="ledger" />
@@ -72,7 +76,8 @@
           <div class="st-summary-card is-blue"><span>已提交待发货</span><strong>{{ summary.committed || 0 }}</strong><small>已有预计发货日期</small></div>
           <div class="st-summary-card is-red"><span>已逾期</span><strong>{{ summary.overdue || 0 }}</strong><small>预计日期早于今天</small></div>
           <div class="st-summary-card is-gray"><span>未提交待发货</span><strong>{{ summary.pending || 0 }}</strong><small>无预计发货日期</small></div>
-          <div class="st-summary-card is-cyan"><span>已订舱</span><strong>{{ summary.booked || 0 }}</strong><small>AG 列匹配</small></div>
+          <div class="st-summary-card is-cyan"><span>是否申请订舱：是</span><strong>{{ summary.booked || 0 }}</strong><small>订舱申请表匹配</small></div>
+          <div class="st-summary-card is-cyan"><span>是否订舱成功：是</span><strong>{{ summary.booking_success || 0 }}</strong><small>船期非空</small></div>
         </div>
 
         <div class="st-panel">
@@ -80,7 +85,7 @@
             <div>
               <span class="st-panel-title">发货明细</span>
               <span class="st-count">共 {{ total }} 条</span>
-              <span class="st-booking-note">当前筛选：已订舱 {{ summary.booked || 0 }} / {{ summary.total || 0 }} 个梯号，报表未覆盖按「未订舱」显示</span>
+              <span class="st-booking-note">当前筛选：申请订舱 {{ summary.booked || 0 }} / {{ summary.total || 0 }} 个梯号，订舱成功 {{ summary.booking_success || 0 }} 个</span>
               <span v-if="selectedRows.length" class="st-selected">已选 {{ selectedRows.length }} 条</span>
             </div>
             <div class="st-toolbar">
@@ -427,7 +432,7 @@
 
           <div class="st-import-card">
             <div class="st-import-title">订舱申请流程报表</div>
-            <p class="st-import-desc">按 AG 列完整梯号匹配计划；主状态分为已订舱/未订舱，C 列审核状态单独展示。未出现在报表中的梯号按“未订舱”处理，导出时保留这一口径。</p>
+            <p class="st-import-desc">按 AG 列完整梯号匹配计划，匹配到的梯号“是否申请订舱”为是，否则为否。C 列审核状态单独保留在详情中。</p>
             <div class="st-import-form">
               <el-upload :auto-upload="false" :show-file-list="false" accept=".xlsx,.xls" :on-change="onBookingFileChange">
                 <el-button size="small">选择订舱文件</el-button>
@@ -440,6 +445,25 @@
             <div class="st-import-foot">
               <span>当前报表只覆盖已导出的申请记录，不代表更早历史范围。</span>
               <el-button link type="primary" @click="downloadTemplate('booking')">下载模板</el-button>
+            </div>
+          </div>
+
+          <div class="st-import-card">
+            <div class="st-import-title">船期导入</div>
+            <p class="st-import-desc">
+              按 C 列合同号、D 列梯号匹配发货明细。S 列 ETD 优先作为船期；ETD 为空且 T 列备注为“铁路班列”时船期写“铁路班列”；其他情况不更新。空船期不会覆盖已有值。
+            </p>
+            <div class="st-import-form">
+              <el-upload :auto-upload="false" :show-file-list="false" accept=".xlsx,.xls" :on-change="onShippingFileChange">
+                <el-button size="small">选择船期文件</el-button>
+              </el-upload>
+              <span class="st-file-name">{{ shippingFile?.name || '未选择文件' }}</span>
+              <el-button size="small" type="primary" :loading="shippingPreviewLoading" :disabled="!shippingFile" @click="previewShipping">
+                解析预览
+              </el-button>
+            </div>
+            <div class="st-import-foot">
+              <span>只更新船期，不修改回款、实发、订舱申请和备注。</span>
             </div>
           </div>
         </div>
@@ -627,7 +651,7 @@
       <template v-if="planActionDialog.mode === 'remove'">
         <div class="st-dialog-summary">
           将移除 {{ planActionStats.removable }} 条梯号；其中已发货 {{ planActionStats.shipped }} 条、
-          已订舱 {{ planActionStats.booked }} 条、已提交 {{ planActionStats.committed }} 条。
+          已申请订舱 {{ planActionStats.booked }} 条、已提交 {{ planActionStats.committed }} 条。
         </div>
         <el-alert
           class="st-plan-action-alert"
@@ -688,7 +712,9 @@
           <el-descriptions-item label="预计发货">{{ detailDrawer.row.expected_ship_date || '未定' }}</el-descriptions-item>
           <el-descriptions-item label="实际发货">{{ detailDrawer.row.actual_ship_date || '未发' }}</el-descriptions-item>
           <el-descriptions-item label="实际发货来源">{{ detailDrawer.row.actual_ship_source_label || '—' }}</el-descriptions-item>
-          <el-descriptions-item label="订舱状态">{{ detailDrawer.row.booking_status || '未订舱' }}</el-descriptions-item>
+          <el-descriptions-item label="是否申请订舱">{{ detailDrawer.row.booking_applied || '否' }}</el-descriptions-item>
+          <el-descriptions-item label="是否订舱成功">{{ detailDrawer.row.booking_success || '否' }}</el-descriptions-item>
+          <el-descriptions-item label="船期">{{ detailDrawer.row.shipping_schedule || '—' }}</el-descriptions-item>
           <el-descriptions-item label="订舱审核">{{ detailDrawer.row.booking_audit_status || '—' }}</el-descriptions-item>
           <el-descriptions-item label="回款比例">{{ detailDrawer.row.payment_ratio_label || '—' }}</el-descriptions-item>
           <el-descriptions-item label="订舱记录">{{ detailDrawer.row.booking_record_count || 0 }} 条</el-descriptions-item>
@@ -806,8 +832,10 @@
             <el-descriptions-item label="补空日期">{{ planPreview.data.summary.expected_filled_count ?? 0 }}</el-descriptions-item>
             <el-descriptions-item label="导入备注">{{ planPreview.data.summary.remark_imported_count ?? 0 }}</el-descriptions-item>
             <el-descriptions-item :label="planPreview.overwriteRemark ? '备注将被覆盖' : '备注冲突（保留已有）'">{{ planPreview.data.summary.remark_conflict_count ?? 0 }}</el-descriptions-item>
+            <el-descriptions-item label="补空船期">{{ planPreview.data.summary.shipping_filled_count ?? 0 }}</el-descriptions-item>
+            <el-descriptions-item label="覆盖船期">{{ planPreview.data.summary.shipping_overwritten_count ?? 0 }}</el-descriptions-item>
             <el-descriptions-item :label="planPreview.overwriteExpected ? '已提交承诺日期将覆盖' : '已提交承诺冲突（保留承诺）'">{{ planPreview.data.summary.committed_conflict_count }}</el-descriptions-item>
-            <el-descriptions-item label="文件未含但已实发/已订舱">{{ (planPreview.data.summary.shipped_absent_count ?? 0) + (planPreview.data.summary.booked_absent_count ?? 0) }}</el-descriptions-item>
+            <el-descriptions-item label="文件未含但已实发/已申请订舱">{{ (planPreview.data.summary.shipped_absent_count ?? 0) + (planPreview.data.summary.booked_absent_count ?? 0) }}</el-descriptions-item>
             <el-descriptions-item label="警告">{{ planPreview.data.warning_count }}</el-descriptions-item>
             <el-descriptions-item label="错误">{{ planPreview.data.error_count }}</el-descriptions-item>
           </el-descriptions>
@@ -866,8 +894,8 @@
             show-icon
             style="margin-top: 10px"
             :title="planPreview.overwriteExpected
-              ? '已勾选覆盖预计日期：已有日期（含已提交承诺日期）会按文件更新；文件日期为空时仍保留原值，实际发货和订舱不受影响。'
-              : '默认保留已有预计日期和业务备注，只有空值才会被文件补上；勾选覆盖后才会按文件更新预计日期。实际发货和订舱不会被覆盖。'"
+              ? '已勾选覆盖预计日期：已有日期（含已提交承诺日期）会按文件更新；文件日期为空时仍保留原值。船期列非空时会补空或覆盖，实际发货和订舱申请不受影响。'
+              : '默认保留已有预计日期和业务备注，只有空值才会被文件补上；勾选覆盖后才会按文件更新预计日期。船期列非空时会补空或覆盖，实际发货和订舱申请不受影响。'"
           />
         </template>
         <el-table :data="planPreview.data.issues.slice(0, 200)" size="small" border max-height="300" style="margin-top: 12px">
@@ -899,10 +927,10 @@
           <el-descriptions-item label="唯一梯号">{{ bookingPreview.data.unique_count }}</el-descriptions-item>
           <el-descriptions-item label="匹配当前计划">{{ bookingPreview.data.summary.matched_plan_count }}</el-descriptions-item>
           <el-descriptions-item label="未匹配计划">{{ bookingPreview.data.summary.unmatched_plan_count }}</el-descriptions-item>
-          <el-descriptions-item label="预览已订舱">{{ bookingPreview.data.summary.preview_booked_count }}</el-descriptions-item>
+          <el-descriptions-item label="预览申请订舱：是">{{ bookingPreview.data.summary.preview_booked_count }}</el-descriptions-item>
           <el-descriptions-item label="空白 AG 行">{{ bookingPreview.data.summary.blank_ladder_count }}</el-descriptions-item>
           <el-descriptions-item label="多状态梯号">{{ bookingPreview.data.summary.multiple_ladder_count }}</el-descriptions-item>
-          <el-descriptions-item label="将重置为未订舱">{{ bookingPreview.data.summary.reset_count }}</el-descriptions-item>
+          <el-descriptions-item label="将重置为否">{{ bookingPreview.data.summary.reset_count }}</el-descriptions-item>
           <el-descriptions-item label="警告">{{ bookingPreview.data.warning_count }}</el-descriptions-item>
         </el-descriptions>
         <el-alert
@@ -911,7 +939,7 @@
           :closable="false"
           show-icon
           style="margin-top: 10px"
-          :title="`提交后，未出现在本报表中的 ${bookingPreview.data.summary.reset_count} 条追踪行会被重置为「未订舱」；AG 列为空的行不参与匹配。`"
+          :title="`提交后，未出现在本报表中的 ${bookingPreview.data.summary.reset_count} 条追踪行会被重置为「否」；AG 列为空的行不参与匹配。`"
         />
         <div v-if="bookingPreview.data.summary.reset_sample?.length" class="st-status-line">
           <span class="st-hint">将被重置的梯号示例（前 20 条）：</span>
@@ -934,7 +962,59 @@
       </template>
       <template #footer>
         <el-button @click="bookingPreview.visible = false">取消</el-button>
-        <el-button type="primary" :loading="bookingCommitLoading" @click="commitBooking">确认更新订舱状态</el-button>
+        <el-button type="primary" :loading="bookingCommitLoading" @click="commitBooking">确认更新是否申请订舱</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="shippingPreview.visible" title="船期导入预览" width="900px">
+      <template v-if="shippingPreview.data">
+        <el-descriptions :column="4" border size="small">
+          <el-descriptions-item label="有效行">{{ shippingPreview.data.row_count }}</el-descriptions-item>
+          <el-descriptions-item label="唯一梯号">{{ shippingPreview.data.unique_count }}</el-descriptions-item>
+          <el-descriptions-item label="ETD 船期">{{ shippingPreview.data.summary.etd_count ?? 0 }}</el-descriptions-item>
+          <el-descriptions-item label="铁路班列">{{ shippingPreview.data.summary.railroad_count ?? 0 }}</el-descriptions-item>
+          <el-descriptions-item label="匹配当前计划">{{ shippingPreview.data.summary.matched_plan_count ?? 0 }}</el-descriptions-item>
+          <el-descriptions-item label="未匹配计划">{{ shippingPreview.data.summary.unmatched_plan_count ?? 0 }}</el-descriptions-item>
+          <el-descriptions-item label="补空船期">{{ shippingPreview.data.summary.fill_count ?? 0 }}</el-descriptions-item>
+          <el-descriptions-item label="覆盖船期">{{ shippingPreview.data.summary.overwrite_count ?? 0 }}</el-descriptions-item>
+          <el-descriptions-item label="未变化">{{ shippingPreview.data.summary.unchanged_count ?? 0 }}</el-descriptions-item>
+          <el-descriptions-item label="空船期行">{{ shippingPreview.data.summary.blank_schedule_count ?? 0 }}</el-descriptions-item>
+          <el-descriptions-item label="同梯号冲突">{{ shippingPreview.data.summary.conflict_count ?? 0 }}</el-descriptions-item>
+          <el-descriptions-item label="警告">{{ shippingPreview.data.warning_count ?? 0 }}</el-descriptions-item>
+        </el-descriptions>
+        <el-alert
+          v-if="shippingPreview.data.summary.conflict_count"
+          type="warning"
+          :closable="false"
+          show-icon
+          style="margin-top: 10px"
+          title="同一梯号在文件中有多个不同船期，提交时按文件中后出现的值处理。"
+        />
+        <el-alert
+          v-if="shippingPreview.data.summary.blank_schedule_count"
+          type="info"
+          :closable="false"
+          show-icon
+          style="margin-top: 10px"
+          :title="`有 ${shippingPreview.data.summary.blank_schedule_count} 个梯号既没有 ETD 也不是铁路班列，提交时不会清空或改变已有船期。`"
+        />
+        <div v-if="shippingPreview.data.summary.unmatched_sample?.length" class="st-status-line">
+          <span class="st-hint">未匹配梯号示例（前 20 条）：</span>
+          <span v-for="key in shippingPreview.data.summary.unmatched_sample.slice(0, 20)" :key="key" class="st-status-chip">{{ key }}</span>
+        </div>
+        <el-table :data="shippingPreview.data.issues.slice(0, 200)" size="small" border max-height="300" style="margin-top: 12px">
+          <el-table-column prop="row_number" label="行号" width="65" align="center" />
+          <el-table-column prop="severity" label="级别" width="75" />
+          <el-table-column prop="message" label="提示" min-width="520" />
+        </el-table>
+        <div class="st-preview-foot">
+          <el-checkbox v-model="shippingPreview.force">强制重新导入相同文件</el-checkbox>
+          <span>预览共 {{ shippingPreview.data.issue_total || 0 }} 条提示</span>
+        </div>
+      </template>
+      <template #footer>
+        <el-button @click="shippingPreview.visible = false">取消</el-button>
+        <el-button type="primary" :loading="shippingCommitLoading" @click="commitShipping">确认更新船期</el-button>
       </template>
     </el-dialog>
 
@@ -960,6 +1040,7 @@ import {
   commitCarryover,
   commitForecastImport,
   commitPlanImport,
+  commitShippingImport,
   deleteDailyShipments,
   deleteImportBatch,
   downloadImportTemplate,
@@ -976,6 +1057,7 @@ import {
   previewExternalLadders,
   previewPlanFromForecast,
   previewPlanImport,
+  previewShippingImport,
   recordDailyShipments,
   removeTrackingPlans,
   restoreTrackingPlans,
@@ -1013,7 +1095,8 @@ const filters = reactive({
   module: '',
   region: '',
   statuses: [],
-  booking_status: '',
+  booking_applied: '',
+  booking_success: '',
   actual_ship_source: '',
   payment_ratio: '',
   keyword: '',
@@ -1042,7 +1125,7 @@ const planActionStats = computed(() => ({
   removable: removableSelectedRows.value.length,
   restorable: restorableSelectedRows.value.length,
   shipped: removableSelectedRows.value.filter((row) => row.status === 'shipped').length,
-  booked: removableSelectedRows.value.filter((row) => row.booking_status === '已订舱').length,
+  booked: removableSelectedRows.value.filter((row) => row.booking_applied === '是').length,
   committed: removableSelectedRows.value.filter((row) => row.commit_status === 'committed').length,
 }))
 
@@ -1129,6 +1212,10 @@ const bookingFile = ref(null)
 const bookingPreview = reactive({ visible: false, data: null, force: false })
 const bookingPreviewLoading = ref(false)
 const bookingCommitLoading = ref(false)
+const shippingFile = ref(null)
+const shippingPreview = reactive({ visible: false, data: null, force: false })
+const shippingPreviewLoading = ref(false)
+const shippingCommitLoading = ref(false)
 const imports = ref([])
 const showPreviewBatches = ref(false)
 const issuesDialog = reactive({ visible: false, batch: null, rows: [] })
@@ -1193,7 +1280,8 @@ function buildParams(extra = {}) {
     month: filters.month,
     module: filters.module,
     region: filters.region,
-    booking_status: filters.booking_status,
+    booking_applied: filters.booking_applied,
+    booking_success: filters.booking_success,
     actual_ship_source: filters.actual_ship_source,
     payment_ratio: filters.payment_ratio,
     keyword: filters.keyword,
@@ -1239,7 +1327,8 @@ function resetFilters() {
   filters.module = ''
   filters.region = ''
   filters.statuses = []
-  filters.booking_status = ''
+  filters.booking_applied = ''
+  filters.booking_success = ''
   filters.actual_ship_source = ''
   filters.payment_ratio = ''
   filters.keyword = ''
@@ -1266,7 +1355,8 @@ async function handleTabChange(name) {
     // 每日实发页没有状态/订舱/预计日期筛选，切过去时清掉全量页遗留的隐藏筛选，
     // 否则列表和导出会被看不见的条件限制。
     filters.statuses = []
-    filters.booking_status = ''
+    filters.booking_applied = ''
+    filters.booking_success = ''
     filters.actual_ship_source = ''
     filters.payment_ratio = ''
     filters.expectedRange = []
@@ -1793,6 +1883,7 @@ const CATEGORY_LABELS = {
   daily: '每日实发',
   import: '导入批次',
   sync: '台账同步',
+  shipping: '船期导入',
 }
 const ACTION_LABELS = {
   add: '新增计划',
@@ -1810,7 +1901,8 @@ const ACTION_LABELS = {
   admin_remove_plan: '管理员移除计划',
   admin_restore_plan: '管理员恢复计划',
   commit_plan: '生效计划版本',
-  commit_booking: '更新订舱状态',
+  commit_booking: '更新是否申请订舱',
+  commit_shipping: '更新船期',
   commit_forecast: '并入单月填报',
   delete_preview_batch: '删除预览批次',
   cleanup_preview_batches: '清理预览批次',
@@ -1830,6 +1922,7 @@ const FIELD_LABELS = {
   whole_ship_date: '整梯发货日期',
   payment_ratio: '回款比例',
   business_remark: '备注',
+  shipping_schedule: '船期',
   unit_count: '台数',
   amount_rmb: '金额(元)',
   plan_status: '计划状态',
@@ -1896,6 +1989,9 @@ function onPlanFileChange(file) {
 }
 function onBookingFileChange(file) {
   bookingFile.value = file.raw || file
+}
+function onShippingFileChange(file) {
+  shippingFile.value = file.raw || file
 }
 
 async function previewPlan() {
@@ -2000,10 +2096,14 @@ async function commitPlan() {
       const remarkOverwritten = res.data.remark_overwritten_count || 0
       const expectedOverwritten = res.data.expected_overwritten_count || 0
       const adminRemovedSkipped = res.data.skipped_admin_removed || 0
+      const shippingFilled = res.data.shipping_filled_count || 0
+      const shippingOverwritten = res.data.shipping_overwritten_count || 0
       ElMessage.success(
         `计划版本 ${res.data.version} 已生效，变更 ${res.data.changed_count} 条` +
           (expectedOverwritten ? `，覆盖预计日期 ${expectedOverwritten} 条` : '') +
           (remarkOverwritten ? `，覆盖备注 ${remarkOverwritten} 条` : '') +
+          (shippingFilled ? `，补空船期 ${shippingFilled} 条` : '') +
+          (shippingOverwritten ? `，覆盖船期 ${shippingOverwritten} 条` : '') +
           (adminRemovedSkipped ? `，管理员已移除跳过 ${adminRemovedSkipped} 条` : '') +
           (preserved ? `，文件未含但保留 ${preserved} 条` : '')
       )
@@ -2039,8 +2139,8 @@ async function commitBooking() {
   try {
     const res = await commitBookingImport(bookingPreview.data.id, bookingPreview.force)
     ElMessage.success(
-      `订舱状态已更新，匹配 ${res.data.matched_plan_count} 条计划梯号` +
-        (res.data.reset_count ? `，另有 ${res.data.reset_count} 条重置为未订舱` : '')
+      `是否申请订舱已更新，匹配 ${res.data.matched_plan_count} 条计划梯号` +
+        (res.data.reset_count ? `，另有 ${res.data.reset_count} 条重置为否` : '')
     )
     bookingPreview.visible = false
     bookingFile.value = null
@@ -2050,6 +2150,42 @@ async function commitBooking() {
     // 拦截器已提示
   } finally {
     bookingCommitLoading.value = false
+  }
+}
+
+async function previewShipping() {
+  if (!shippingFile.value) return
+  shippingPreviewLoading.value = true
+  try {
+    const res = await previewShippingImport(shippingFile.value)
+    shippingPreview.data = res.data
+    shippingPreview.force = false
+    shippingPreview.visible = true
+  } catch (error) {
+    // 拦截器已提示
+  } finally {
+    shippingPreviewLoading.value = false
+  }
+}
+
+async function commitShipping() {
+  shippingCommitLoading.value = true
+  try {
+    const res = await commitShippingImport(shippingPreview.data.id, shippingPreview.force)
+    const data = res.data || {}
+    ElMessage.success(
+      `船期已更新 ${data.updated_count || 0} 条` +
+        (data.unchanged_count ? `，未变化 ${data.unchanged_count} 条` : '') +
+        (data.skipped_not_found ? `，未匹配 ${data.skipped_not_found} 条` : '')
+    )
+    shippingPreview.visible = false
+    shippingFile.value = null
+    await loadData()
+    await loadImports()
+  } catch (error) {
+    // 拦截器已提示
+  } finally {
+    shippingCommitLoading.value = false
   }
 }
 
@@ -2125,6 +2261,7 @@ function batchTypeLabel(dataType) {
   if (dataType === 'plan_forecast') return '单月填报'
   if (dataType === 'plan_carryover') return '上月结转'
   if (dataType === 'booking') return '订舱报表'
+  if (dataType === 'shipping') return '船期导入'
   return dataType || '—'
 }
 
@@ -2172,7 +2309,7 @@ onUnmounted(() => {
 .st-tabs :deep(.el-tabs__header) { margin: 0 0 10px; }
 .st-tabs :deep(.el-tabs__item) { height: 32px; line-height: 32px; }
 .st-filter-panel { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 10px 14px; margin-bottom: 12px; background: #fff; border: 1px solid #e5eaf2; border-radius: 10px; }
-.st-summary-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
+.st-summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 12px; }
 .st-summary-card { background: #fff; border: 1px solid #e5eaf2; border-radius: 10px; padding: 10px 14px; box-shadow: 0 3px 10px rgba(30, 64, 175, 0.04); min-width: 0; }
 .st-summary-card span { display: block; font-size: 12px; color: #64748b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .st-summary-card strong { display: block; font-size: 20px; line-height: 1.25; margin: 0; color: #1e293b; }

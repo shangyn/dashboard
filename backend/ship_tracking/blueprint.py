@@ -44,6 +44,8 @@ def _filter_args():
         'module': request.args.get('module') or '',
         'region': request.args.get('region') or '',
         'booking_status': request.args.get('booking_status') or '',
+        'booking_applied': request.args.get('booking_applied') or '',
+        'booking_success': request.args.get('booking_success') or '',
         'actual_ship_source': request.args.get('actual_ship_source') or '',
         'payment_ratio': request.args.get('payment_ratio') or '',
         'statuses': statuses,
@@ -568,13 +570,60 @@ def api_booking_commit():
             int(payload.get('batch_id')),
             user,
             force=bool(payload.get('force')),
-        ), '订舱状态已更新')
+        ), '是否申请订舱已更新')
     except PermissionError as exc:
         return _fail(str(exc), 403)
     except (TypeError, ValueError) as exc:
         return _fail(str(exc), 400)
     except Exception as exc:
         return _fail('订舱提交失败: %s' % exc, 500)
+
+
+@st_bp.route('/api/ship-tracking/import/shipping/preview', methods=['POST'])
+@jwt_required()
+@permission_required(PERMISSION)
+def api_shipping_preview():
+    path = None
+    try:
+        user = get_current_user()
+        if 'file' not in request.files:
+            return _fail('未选择文件')
+        upload = request.files['file']
+        if not upload.filename:
+            return _fail('文件名为空')
+        if not upload.filename.lower().endswith(('.xlsx', '.xls')):
+            return _fail('仅支持 .xlsx / .xls')
+        path = _save_upload(upload)
+        return _ok(imp.preview_shipping_import(path, upload.filename, user),
+                   '船期文件已解析，请核对匹配结果后提交')
+    except PermissionError as exc:
+        return _fail(str(exc), 403)
+    except ValueError as exc:
+        return _fail(str(exc), 400)
+    except Exception as exc:
+        return _fail('船期预览失败: %s' % exc, 500)
+    finally:
+        if path and os.path.exists(path):
+            os.remove(path)
+
+
+@st_bp.route('/api/ship-tracking/import/shipping/commit', methods=['POST'])
+@jwt_required()
+@permission_required(PERMISSION)
+def api_shipping_commit():
+    try:
+        payload = _payload()
+        return _ok(imp.commit_shipping_import(
+            int(payload.get('batch_id')),
+            get_current_user(),
+            force=bool(payload.get('force')),
+        ), '船期已更新')
+    except PermissionError as exc:
+        return _fail(str(exc), 403)
+    except (TypeError, ValueError) as exc:
+        return _fail(str(exc), 400)
+    except Exception as exc:
+        return _fail('船期提交失败: %s' % exc, 500)
 
 
 @st_bp.route('/api/ship-tracking/imports', methods=['GET'])

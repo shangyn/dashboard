@@ -178,7 +178,7 @@ def _record_run(user, source, status, stats):
     )
 
 
-def sync_tracking_dates(user=None, source='manual', dry_run=False):
+def sync_tracking_dates(user=None, source='manual', dry_run=False, sync_payment_ratio=True):
     started = time.time()
     lock_path = _lock_path()
     if not _acquire_lock(lock_path):
@@ -223,7 +223,7 @@ def sync_tracking_dates(user=None, source='manual', dry_run=False):
                 if ledger_total == 0:
                     continue
                 # 回款比例没有“保留旧值”的意义：台账已无该梯号时清空，页面显示为“—”。
-                if row.payment_ratio is not None:
+                if sync_payment_ratio and row.payment_ratio is not None:
                     old_values = {'payment_ratio': row.payment_ratio}
                     new_values = {'payment_ratio': None}
                     row.payment_ratio = None
@@ -251,7 +251,7 @@ def sync_tracking_dates(user=None, source='manual', dry_run=False):
                 new_values['whole_ship_date'] = iso(new_whole)
                 row.whole_ship_date = new_whole
                 whole_changed += 1
-            new_ratio = info.get('payment_ratio')
+            new_ratio = info.get('payment_ratio') if sync_payment_ratio else row.payment_ratio
             if row.payment_ratio != new_ratio:
                 old_values['payment_ratio'] = row.payment_ratio
                 new_values['payment_ratio'] = new_ratio

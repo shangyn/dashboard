@@ -29,6 +29,7 @@ FIELD_LABELS = {
     'whole_ship_date': '整梯发货日期',
     'business_expected': '业务预计发货时间',
     'seven_day': '7日前发货',
+    'shipping_schedule': '船期',
     'contract_amount_rmb': '合同额',
     'remark': '备注',
 }
@@ -52,6 +53,7 @@ HEADER_ALIASES = {
                           '预计发货', '用户预计发货时间', '业务预计发运时间'),
     'seven_day': ('7日前发货', '7日前发货日期', '7日前发货时间', '7日前',
                   '七日前发货', '前7日发货', '7天前发货', '提前7日发货'),
+    'shipping_schedule': ('船期', 'ETD', '预计船期', '开船日期'),
     'contract_amount_rmb': ('合同额', '合同金额', '合同额(元)', '合同金额(元)',
                             '合同额(RMB)', '合同金额(RMB)', '合同额(人民币)',
                             '合同金额(人民币)'),
@@ -61,8 +63,12 @@ HEADER_ALIASES = {
 # 已知但不参与计划导入的列：识别到只做提示，不阻断导入。
 KNOWN_IGNORED_ALIASES = {
     '实际发货日期': '实际发货', '实际发货时间': '实际发货', '实际发货': '实际发货',
+    '实际发货日期来源': '实际发货',
     '订舱状态': '订舱', '订舱情况': '订舱',
     '订舱审核状态': '订舱审核', '审核状态': '订舱审核',
+    '是否申请订舱': '订舱', '是否订舱成功': '订舱',
+    '回款比例': '回款',
+    '价格条款': '辅助列',
     '序号': '辅助列', '计划月份': '辅助列',
     '当前节点': '订舱', '国家': '辅助列', '区域': '辅助列', '大区': '辅助列',
 }
@@ -71,7 +77,7 @@ REQUIRED_FIELDS = ('ladder', 'contract_no')
 DATE_FIELDS = ('business_expected', 'seven_day')
 OPTIONAL_FIELDS = ('module', 'project_name', 'unit_count', 'amount_wan', 'source',
                    'reporter', 'schedule_finish_date', 'whole_ship_date',
-                   'contract_amount_rmb', 'remark')
+                   'shipping_schedule', 'contract_amount_rmb', 'remark')
 
 HEADER_SCAN_LIMIT = 10
 

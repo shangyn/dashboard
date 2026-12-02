@@ -118,7 +118,7 @@ def upload_file(code):
         try:
             from ship_tracking.sync import sync_tracking_dates
             data['ship_tracking_sync'] = sync_tracking_dates(
-                user, source='upload:contract_ledger')
+                user, source='upload:contract_ledger', sync_payment_ratio=False)
         except Exception as exc:
             data['ship_tracking_sync'] = {'ok': False, 'message': str(exc)}
         # 台账每日更新后自动重算未满 100% 的回款比例；缺少回款文件时跳过。

@@ -47,7 +47,7 @@ FLAG_LABELS = {
     'missing_project': '缺少项目名称',
     'committed_plan_changed': '计划日期与已提交承诺不一致',
     'plan_removed_shipped': '计划已移除但已实发',
-    'plan_removed_booked': '有订舱但当前计划已移除',
+    'plan_removed_booked': '已申请订舱但当前计划已移除',
     'plan_removed_committed': '已提交后计划被移除',
     'plan_external_actual': '计划外实发',
     'date_corrected': '日期已修正',
@@ -58,7 +58,7 @@ FLAG_LABELS = {
     'carried_over': '上月结转',
     'admin_removed': '管理员移除计划',
     'admin_removed_shipped': '移除前已发货',
-    'admin_removed_booked': '移除前已订舱',
+    'admin_removed_booked': '移除前已申请订舱',
     'admin_removed_committed': '移除前已提交',
 }
 
@@ -412,6 +412,8 @@ def _tracking_dict(item, region='', region_source='', user=None):
     plan_week = week_start(expected) if expected else None
     payment_ratio = _payment_ratio_value(getattr(item, 'payment_ratio', None))
     action_state = _weekly_action_state(user, item)
+    shipping_schedule = normalize_text(getattr(item, 'shipping_schedule', ''))
+    booking_applied = '是' if (item.booking_status or '') == '已订舱' else '否'
     return {
         'id': item.id,
         'ladder_key': item.ladder_key or '',
@@ -466,6 +468,9 @@ def _tracking_dict(item, region='', region_source='', user=None):
             else ''
         ),
         'booking_status': item.booking_status or '未订舱',
+        'booking_applied': booking_applied,
+        'booking_success': '是' if shipping_schedule else '否',
+        'shipping_schedule': shipping_schedule,
         'booking_audit_status': item.booking_audit_status or '',
         'booking_record_count': item.booking_record_count or 0,
         'booking_last_date': iso(item.booking_last_date),
@@ -1532,6 +1537,8 @@ def query_tracking(user, filters=None):
     module = normalize_text(filters.get('module'))
     region = normalize_text(filters.get('region'))
     booking = normalize_text(filters.get('booking_status'))
+    booking_applied = normalize_text(filters.get('booking_applied'))
+    booking_success = normalize_text(filters.get('booking_success'))
     actual_source = normalize_text(filters.get('actual_ship_source')).lower()
     payment_ratio_filter = normalize_text(filters.get('payment_ratio')).lower()
     statuses = filters.get('statuses') or []
@@ -1546,6 +1553,17 @@ def query_tracking(user, filters=None):
     raw_page_size = filters.get('page_size')
     unlimited = raw_page_size in (0, '0', 'all')
     page_size = None if unlimited else max(10, int(raw_page_size or 50))
+
+    # 兼容旧前端参数：原「订舱状态」的值映射为「是否申请订舱」的是/否。
+    if not booking_applied and booking:
+        if booking in ('已订舱', '是'):
+            booking_applied = '是'
+        elif booking in ('未订舱', '否'):
+            booking_applied = '否'
+    if booking_applied not in ('是', '否'):
+        booking_applied = ''
+    if booking_success not in ('是', '否'):
+        booking_success = ''
 
     rows = TrackingItem.query.all()
     region_map = build_region_map(rows)
@@ -1571,10 +1589,13 @@ def query_tracking(user, filters=None):
             haystack = ' '.join([
                 data['contract_no'], data['ladder_no'], data['project_name'],
                 data['module_name'], data['salesperson'], data['business_remark'],
+                data['shipping_schedule'],
             ]).upper()
             if keyword not in haystack:
                 continue
-        if booking and data['booking_status'] != booking:
+        if booking_applied and data['booking_applied'] != booking_applied:
+            continue
+        if booking_success and data['booking_success'] != booking_success:
             continue
         if actual_source and data['actual_ship_source'] != actual_source:
             continue
@@ -1633,8 +1654,10 @@ def query_tracking(user, filters=None):
         'pending': sum(1 for row in stat_rows if row['status'] == 'pending'),
         'removed': sum(1 for row in result if row['status'] in ('removed', 'admin_removed')),
         'admin_removed': sum(1 for row in result if row['status'] == 'admin_removed'),
-        'booked': sum(1 for row in stat_rows if row['booking_status'] == '已订舱'),
-        'unbooked': sum(1 for row in result if row['booking_status'] != '已订舱'),
+        'booked': sum(1 for row in stat_rows if row['booking_applied'] == '是'),
+        'unbooked': sum(1 for row in stat_rows if row['booking_applied'] == '否'),
+        'booking_success': sum(1 for row in stat_rows if row['booking_success'] == '是'),
+        'booking_pending': sum(1 for row in stat_rows if row['booking_success'] == '否'),
         'missing_expected': sum(
             1 for row in result
             if row['status'] != 'shipped' and not row['expected_ship_date']
@@ -1732,7 +1755,7 @@ def export_tracking(user, filters=None):
     headers = [
         '大区', '模块', '合同号', '梯号', '项目名称', '台数', '金额(万元)', '价格条款', '数据来源', '填报人',
         '排产完工日期', '整梯发货日期', '预计发货日期', '实际发货日期',
-        '实际发货日期来源', '订舱状态', '订舱审核状态', '回款比例', '备注',
+        '实际发货日期来源', '是否申请订舱', '是否订舱成功', '船期', '回款比例', '备注',
     ]
     sheet.append(headers)
     header_fill = PatternFill('solid', fgColor='172554')
@@ -1765,8 +1788,9 @@ def export_tracking(user, filters=None):
             row['source_label'], row['reporter'],
             _excel_date(row['schedule_finish_date']), _excel_date(row['whole_ship_date']),
             _excel_date(row['expected_ship_date']), _excel_date(row['actual_ship_date']),
-            row['actual_ship_source_label'], row['booking_status'],
-            row['booking_audit_status'], row['payment_ratio'], row['business_remark'],
+            row['actual_ship_source_label'], row['booking_applied'],
+            row['booking_success'], row['shipping_schedule'],
+            row['payment_ratio'], row['business_remark'],
         ])
         excel_row = sheet.max_row
         if shipped:
@@ -1786,7 +1810,7 @@ def export_tracking(user, filters=None):
         if shipped:
             sheet.cell(excel_row, 14).font = shipped_font
 
-    widths = [8, 18, 16, 22, 30, 8, 12, 12, 11, 10, 13, 13, 13, 13, 14, 10, 12, 12, 30]
+    widths = [8, 18, 16, 22, 30, 8, 12, 12, 11, 10, 13, 13, 13, 13, 14, 12, 12, 12, 12, 30]
     for index, width in enumerate(widths, 1):
         sheet.column_dimensions[get_column_letter(index)].width = width
     for excel_row in range(2, sheet.max_row + 1):
@@ -1797,12 +1821,12 @@ def export_tracking(user, filters=None):
             )
         sheet.cell(excel_row, 6).number_format = '0.##'
         sheet.cell(excel_row, 7).number_format = '#,##0.00'
-        sheet.cell(excel_row, 18).number_format = '0.00%'
-        sheet.cell(excel_row, 19).alignment = Alignment(
+        sheet.cell(excel_row, 19).number_format = '0.00%'
+        sheet.cell(excel_row, 20).alignment = Alignment(
             vertical='top', wrap_text=True
         )
     sheet.freeze_panes = 'E2'
-    sheet.auto_filter.ref = 'A1:S%d' % sheet.max_row
+    sheet.auto_filter.ref = 'A1:T%d' % sheet.max_row
     sheet.sheet_view.showGridLines = False
 
     # 汇总页：先看总数和颜色含义，再回到明细逐行核对。
@@ -1815,7 +1839,7 @@ def export_tracking(user, filters=None):
         month, dt.datetime.now().strftime('%Y-%m-%d %H:%M')
     )
     summary['A2'].font = Font(size=10, color='5B6B7F')
-    summary['A3'] = '说明：明细按「已发货 → 未发货」排序；回款比例取台账 BN 列，达到 100% 统一显示 100.00%。'
+    summary['A3'] = '说明：明细按「已发货 → 未发货」排序；回款比例取当前回款计算结果，达到 100% 统一显示 100.00%。'
     summary['A3'].font = Font(size=10, color='5B6B7F')
 
     total_units = sum(row['unit_count'] or 0 for row in items)

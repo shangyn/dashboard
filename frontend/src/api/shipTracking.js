@@ -113,6 +113,16 @@ export function commitBookingImport(batchId, force = false) {
   return request.post('/api/ship-tracking/import/booking/commit', { batch_id: batchId, force })
 }
 
+export function previewShippingImport(file) {
+  const data = new FormData()
+  data.append('file', file)
+  return request.post('/api/ship-tracking/import/shipping/preview', data)
+}
+
+export function commitShippingImport(batchId, force = false) {
+  return request.post('/api/ship-tracking/import/shipping/commit', { batch_id: batchId, force })
+}
+
 export function getImportBatches(dataType = '', includePreview = false) {
   return request.get('/api/ship-tracking/imports', {
     params: { data_type: dataType, include_preview: includePreview ? 1 : 0 },

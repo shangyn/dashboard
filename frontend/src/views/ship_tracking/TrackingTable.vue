@@ -62,26 +62,24 @@
         </div>
       </template>
     </el-table-column>
-    <el-table-column label="订舱状态" width="110" align="center">
+    <el-table-column label="是否申请订舱" width="116" align="center">
       <template #default="{ row }">
-        <div class="st-book">
-          <el-tag
-            size="small"
-            :type="row.booking_status === '已订舱' ? 'success' : 'info'"
-            effect="plain"
-          >
-            {{ row.booking_status || '未订舱' }}
-          </el-tag>
-          <span
-            v-if="row.booking_audit_status && row.booking_audit_status !== '已完成'"
-            class="st-book-audit"
-          >{{ row.booking_audit_status }}</span>
-          <span
-            v-else-if="!row.booking_audit_status && row.booking_status === '已订舱'"
-            class="st-book-audit"
-          >—</span>
-        </div>
+        <el-tag
+          size="small"
+          :type="row.booking_applied === '是' ? 'success' : 'info'"
+          effect="plain"
+        >{{ row.booking_applied || '否' }}</el-tag>
       </template>
+    </el-table-column>
+    <el-table-column label="是否订舱成功" width="116" align="center">
+      <template #default="{ row }">
+        <el-tag size="small" :type="row.booking_success === '是' ? 'success' : 'info'" effect="plain">
+          {{ row.booking_success || '否' }}
+        </el-tag>
+      </template>
+    </el-table-column>
+    <el-table-column label="船期" width="100" align="center" show-overflow-tooltip>
+      <template #default="{ row }">{{ row.shipping_schedule || '—' }}</template>
     </el-table-column>
     <el-table-column label="回款比例" width="92" align="center">
       <template #default="{ row }">
