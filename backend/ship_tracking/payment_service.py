@@ -250,7 +250,7 @@ def save_payment_file(file_type, upload, user=None):
         raise ValueError('%s 只允许 %s' % (
             _file_type_label(file_type), ' / '.join(FILE_TYPES[file_type]['extensions'])))
     safe_name = secure_filename(original_name)
-    if not safe_name:
+    if not safe_name or not safe_name.lower().endswith(extension):
         safe_name = 'upload%s' % extension
     folder = os.path.join(_payment_dir(), file_type)
     os.makedirs(folder, exist_ok=True)
