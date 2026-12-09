@@ -1771,11 +1771,13 @@ def export_tracking(user, filters=None):
 
     shipped_fill = PatternFill('solid', fgColor='E8F5E9')
     overdue_fill = PatternFill('solid', fgColor='FDE7E9')
+    no_ship_fill = PatternFill('solid', fgColor='FFE0B2')
     band_fill = PatternFill('solid', fgColor='F5F9FF')
     body_font = Font(name='微软雅黑', size=10)
     shipped_font = Font(name='微软雅黑', size=10, color='1B5E20', bold=True)
     for row in items:
         shipped = bool(row['actual_ship_date'])
+        no_ship = '确认不发货' in str(row.get('business_remark') or '')
         overdue = (
             not shipped and row['expected_ship_date']
             and row['expected_ship_date'] < today_text
@@ -1793,7 +1795,9 @@ def export_tracking(user, filters=None):
             row['payment_ratio'], row['business_remark'],
         ])
         excel_row = sheet.max_row
-        if shipped:
+        if no_ship:
+            fill = no_ship_fill
+        elif shipped:
             fill = shipped_fill
         elif overdue:
             fill = overdue_fill
@@ -1884,6 +1888,7 @@ def export_tracking(user, filters=None):
     legend = [
         ('已发货', shipped_fill),
         ('未发货且已过预计发货日期', overdue_fill),
+        ('备注含「确认不发货」', no_ship_fill),
         ('未发货', None),
     ]
     for offset, (label, fill) in enumerate(legend, legend_row + 1):
