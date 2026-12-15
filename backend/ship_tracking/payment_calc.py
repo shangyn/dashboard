@@ -53,6 +53,7 @@ _SKIP_CONTRACT_VALUES = {'见拆分', 'NAN', 'NONE', 'NAN', ''}
 _RE_CONTRACT_COMPACT = re.compile(r'^(D[HY]T)(\d{5,6}[TAEC]?)$', re.IGNORECASE)
 
 MAX_RANGE_EXPAND = 300
+CONTRACT_FULL_TOLERANCE = 0.01
 
 
 def clean_text(value):
@@ -848,6 +849,77 @@ def calculate_payment_ratios(ledger_rows, tracking_rows, file_paths, exchange_ra
             'write_ratio': round(ratio, 6) if status == 'calculated' else ledger_ratio,
         })
 
+    # 第四轮：合同级满额校验。合同下全部梯号的计算回款合计达到合同额时，
+    # 目标梯号统一按 100% 写回；原始分摊与原始计算比例保留在审计明细中。
+    contract_full = {}
+    for contract_no in target_contracts:
+        ladder_keys = contract_keys(contract_no)
+        infos = [index[key] for key in ladder_keys if key in index]
+        if not infos:
+            continue
+        contract_payments = defaultdict(float)
+        for key in ladder_keys:
+            for currency, amount in payments.get(key, {}).items():
+                normalized = normalize_currency(currency)
+                contract_payments[normalized] = round(
+                    contract_payments[normalized] + to_float(amount), 2)
+        if not contract_payments:
+            continue
+        ladder_currencies = {
+            normalize_currency(info.get('currency')) for info in infos
+        }
+        orig_amounts = [to_float(info.get('orig_amount')) for info in infos]
+        single_currency = len(contract_payments) == 1 and len(ladder_currencies) == 1
+        if single_currency:
+            currency = next(iter(contract_payments))
+            ladder_currency = next(iter(ladder_currencies))
+            if currency and currency == ladder_currency and all(amount > 0 for amount in orig_amounts):
+                paid_total = round(sum(contract_payments.values()), 2)
+                contract_total = round(sum(orig_amounts), 2)
+                if contract_total > 0 and paid_total + CONTRACT_FULL_TOLERANCE >= contract_total:
+                    contract_full[contract_no] = {
+                        'currency': currency,
+                        'paid': paid_total,
+                        'contract_total': contract_total,
+                    }
+                continue
+        paid_rmb = 0.0
+        for key in ladder_keys:
+            info = index.get(key)
+            if not info:
+                continue
+            for currency, amount in payments.get(key, {}).items():
+                paid_rmb += to_float(amount) * rate_for(info, currency, exchange_rates)
+        paid_rmb = round(paid_rmb, 2)
+        contract_total_rmb = round(
+            sum(to_float(info.get('contract_amount')) for info in infos), 2)
+        if contract_total_rmb > 0 and paid_rmb + CONTRACT_FULL_TOLERANCE >= contract_total_rmb:
+            contract_full[contract_no] = {
+                'currency': '人民币',
+                'paid': paid_rmb,
+                'contract_total': contract_total_rmb,
+            }
+
+    contract_full_ladder_count = 0
+    for row in results:
+        if row.get('status') in ('ledger_not_found', 'ledger_paid'):
+            continue
+        row_contract = normalize_contract_no(row.get('contract_no'))
+        if row_contract not in contract_full:
+            continue
+        original_ratio = row.get('calculated_ratio')
+        if original_ratio is None:
+            original_ratio = row.get('write_ratio')
+        ratio_text = (
+            '%.2f%%' % (float(original_ratio) * 100)
+        ) if original_ratio is not None else '—'
+        row['write_ratio'] = 1.0
+        row['display_ratio'] = 1.0
+        row['pending_rmb'] = 0.0
+        row['status'] = 'calculated'
+        row['message'] = '合同整体回款达到合同额，按合同口径记 100%%（原始比例 %s）' % ratio_text
+        contract_full_ladder_count += 1
+
     stats = {
         'target_count': len(tracking_rows),
         'calculated_count': sum(1 for row in results if row['status'] == 'calculated'),
@@ -859,6 +931,8 @@ def calculate_payment_ratios(ledger_rows, tracking_rows, file_paths, exchange_ra
         'no_payment_count': sum(1 for row in results if row['status'].startswith('no_payment_')),
         'empty_ledger_count': sum(1 for row in results if row['status'] == 'no_payment_no_ledger_ratio'),
         'warning_count': len(warnings),
+        'contract_full_count': len(contract_full),
+        'contract_full_ladder_count': contract_full_ladder_count,
     }
     return {
         'results': results,
