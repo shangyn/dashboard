@@ -5,9 +5,9 @@ from collections import defaultdict
 
 from sqlalchemy import or_
 
-from dashboards.contract_completion.constants import MODULE_REGION, REGION_DISPLAY
 from dashboards.contract_completion.models import LedgerContract, PaymentCollection
 from dashboards.contract_completion.services import AZT_MODULE_MAP, get_annual_completion
+from dashboards.contract_completion import master_data as md
 from monthly_forecast.models import UserScope
 from monthly_forecast import services as mf_svc
 from ship_tracking.excel_reader import canonical_ladder, normalize_text
@@ -92,7 +92,15 @@ def _scoped_modules(user):
     if not user:
         return []
     rows = UserScope.query.filter_by(user_id=user.id).order_by(UserScope.module_name).all()
-    return [row.module_name for row in rows if row.module_name]
+    raw = [row.module_name for row in rows if row.module_name]
+    if not md.has_module_master():
+        return raw
+    active = []
+    for name in raw:
+        resolved = md.resolve_active_module_name(name)
+        if resolved and resolved not in active:
+            active.append(resolved)
+    return active
 
 
 def visible_modules(user):
@@ -110,6 +118,7 @@ def _resolve_modules(user, requested):
         raise PermissionError('当前账号没有模块归属')
     requested = normalize_text(requested)
     if requested:
+        requested = md.resolve_active_module_name(requested) or requested
         if requested not in modules:
             raise PermissionError('无权限查看该模块')
         return [requested], scoped
@@ -149,17 +158,24 @@ def _module_maps(contracts, module_map):
 def _annual_payment_contract_map(module_map):
     """回款模块归属与两年对比保持一致：合同号 → 模块。"""
     contract_modules = {}
+    renovation = md.get_renovation_module()
     contracts = LedgerContract.query.filter(LedgerContract.source == 'ledger').all()
     for contract in contracts:
         if not contract.contract_no or not contract.country:
             continue
         if contract.product_type and '改造' in str(contract.product_type):
-            contract_modules[contract.contract_no] = '改造'
+            if renovation:
+                contract_modules[contract.contract_no] = renovation
         else:
             module = module_map.get(contract.country)
             if module:
-                contract_modules[contract.contract_no] = module
-    contract_modules.update(AZT_MODULE_MAP)
+                resolved = md.resolve_active_module_name(module) or module
+                if md.is_active_module(resolved):
+                    contract_modules[contract.contract_no] = resolved
+    for contract_no, raw_module in AZT_MODULE_MAP.items():
+        resolved = md.resolve_active_module_name(raw_module) or raw_module
+        if md.is_active_module(resolved):
+            contract_modules[contract_no] = resolved
     return contract_modules
 
 
@@ -288,10 +304,10 @@ def get_overview(user, month=None, module=None, year=None):
     for module_name in modules:
         annual_row = annual_rows.get(module_name) or {}
         plan_row = plan_rows.get(module_name) or {}
-        region = annual_row.get('region') or MODULE_REGION.get(module_name, '')
+        region = annual_row.get('region') or md.get_module_region(module_name)
         rows.append({
             'module_name': module_name,
-            'region': REGION_DISPLAY.get(region, region),
+            'region': md.normalize_region(region),
             'annual': _annual_entry(annual_row),
             'month_plan': _month_plan_entry(plan_row),
             'month_actual': {

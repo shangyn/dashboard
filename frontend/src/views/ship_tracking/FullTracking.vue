@@ -21,8 +21,7 @@
             <el-option v-for="month in months" :key="month" :label="month" :value="month" />
           </el-select>
           <el-select v-model="filters.region" size="small" clearable placeholder="全部大区" style="width: 104px">
-            <el-option label="大区1" value="大区1" />
-            <el-option label="大区2" value="大区2" />
+            <el-option v-for="region in regionOptions" :key="region" :label="region" :value="region" />
           </el-select>
           <el-select v-model="filters.module" size="small" clearable filterable placeholder="全部模块" style="width: 152px">
             <el-option v-for="name in modules" :key="name" :label="name" :value="name" />
@@ -168,8 +167,7 @@
             <el-option v-for="month in months" :key="month" :label="month" :value="month" />
           </el-select>
           <el-select v-model="filters.region" size="small" clearable placeholder="全部大区" style="width: 110px">
-            <el-option label="大区1" value="大区1" />
-            <el-option label="大区2" value="大区2" />
+            <el-option v-for="region in regionOptions" :key="region" :label="region" :value="region" />
           </el-select>
           <el-select v-model="filters.module" size="small" clearable filterable placeholder="全部模块" style="width: 190px">
             <el-option v-for="name in modules" :key="name" :label="name" :value="name" />
@@ -1080,6 +1078,10 @@ const page = ref(1)
 const pageSize = ref(50)
 const modules = ref([])
 const months = ref([])
+const regionOptions = computed(() => {
+  const list = props.context.regions || []
+  return list.length ? list : ['大区1', '大区2']
+})
 const summary = ref({})
 const selectedRows = ref([])
 const statusOptions = [

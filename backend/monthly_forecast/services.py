@@ -19,6 +19,7 @@ from monthly_forecast.models import MonthlyInput, ShipSelection, Submission, Use
 from dashboards.contract_completion.models import (
     CountryMapping, LedgerContract, TradeModuleData,
 )
+from dashboards.contract_completion import master_data as md
 
 GAIZAO_MODULE = '改造'
 
@@ -83,8 +84,12 @@ def month_options():
 # 模块与归属判定
 
 def load_module_map():
-    """{国家: 模块名}（只读 cc_country_mapping）"""
-    return {m.country: (m.module_name or '') for m in CountryMapping.query.all()}
+    """{国家: 模块名}（只读 cc_country_mapping，模块名按当前主数据归一）"""
+    result = {}
+    for item in CountryMapping.query.all():
+        raw = item.module_name or ''
+        result[item.country] = md.resolve_active_module_name(raw) or raw
+    return result
 
 
 def resolve_module(contract, module_map):
@@ -95,29 +100,38 @@ def resolve_module(contract, module_map):
     """
     module = module_map.get(contract.country or '')
     if module:
-        return module
-    return contract.mapped_module or ''
+        return md.resolve_active_module_name(module) or module
+    raw = contract.mapped_module or ''
+    if raw:
+        return md.resolve_active_module_name(raw) or raw
+    return ''
 
 
 def _module_sort_key(item):
     """排序键：大区顺序 → 普通模块在前、商贸/配件/改造在后 → 名称"""
     module, region = item
-    from dashboards.contract_completion.constants import REGION_ORDER, TRADE_MODULES_ORDER
-
-    region_idx = REGION_ORDER.index(region) if region in REGION_ORDER else 99
-    if module in TRADE_MODULES_ORDER:
-        return (region_idx, 1, TRADE_MODULES_ORDER.index(module), module)
+    region_order = md.get_region_order()
+    trade_order = md.get_trade_modules_order()
+    region_idx = region_order.index(region) if region in region_order else 99
+    if module in trade_order:
+        return (region_idx, 1, trade_order.index(module), module)
     return (region_idx, 0, 0, module)
 
 
 def all_modules():
-    """全部模块名：常量模块表 + 映射表模块 + 商贸模块 + 改造 + 已填报过的模块"""
+    """全部可填报模块：主数据启用后只返回活跃模块；未启用时回退历史常量"""
+    if md.has_module_master():
+        active = md.get_active_module_names()
+        if active:
+            return active
     from dashboards.contract_completion.constants import MODULE_REGION
 
     modules = set(MODULE_REGION)
     modules.update(m.module_name for m in CountryMapping.query.all() if m.module_name)
     modules.update(t.module_name for t in TradeModuleData.query.all() if t.module_name)
-    modules.add(GAIZAO_MODULE)
+    renovation = md.get_renovation_module() or GAIZAO_MODULE
+    if renovation:
+        modules.add(renovation)
     modules.update(
         row[0] for row in db.session.query(MonthlyInput.module_name).distinct().all() if row[0]
     )
@@ -473,11 +487,11 @@ def _to_float(value):
 
 
 def save_draft(data_month, module_name, payload, user):
-    """保存草稿：upsert 签排产 + 全量替换发货勾选明细
+    """保存草稿：upsert 签排产 + 更新发货勾选明细
 
     发货明细只接受梯号，台数与金额由服务端从台账重新快照，不信任前端数值；
     无梯号发货预估（ship_manual_units / ship_manual_amount）为纯手填，直接采用。
-    不属于本模块或台账中不存在的梯号会被拒绝并返回 rejected 列表。
+    新增梯号不属于本模块或台账中不存在时拒绝；已有勾选因映射变化失效时保留并告警。
     """
     payload = payload or {}
 
@@ -503,10 +517,16 @@ def save_draft(data_month, module_name, payload, user):
     record.updated_by_name = getattr(user, 'real_name', '') or getattr(user, 'username', '') or ''
     record.updated_at = datetime.now()
 
-    ShipSelection.query.filter_by(
+    existing_rows = ShipSelection.query.filter_by(
         data_month=data_month, module_name=module_name
-    ).delete(synchronize_session=False)
+    ).order_by(ShipSelection.id).all()
+    existing_by_ladder = {row.ladder_no: row for row in existing_rows if row.ladder_no}
+    existing_by_norm = {}
+    for row in existing_rows:
+        if row.ladder_no:
+            existing_by_norm.setdefault(normalize_ladder(row.ladder_no), row)
 
+    has_selection_payload = 'ship_selections' in payload
     selections = payload.get('ship_selections') or []
     ladders = []
     manual_flags = {}
@@ -521,6 +541,22 @@ def save_draft(data_month, module_name, payload, user):
         expected_dates[ladder] = _parse_iso_date(item.get('expected_ship_date'))
 
     rejected = []
+    retained = []
+    warnings = []
+    kept_rows = []
+
+    def _snapshot_existing(row):
+        return {
+            'ladder_no': row.ladder_no or '',
+            'contract_no': row.contract_no or '',
+            'unit_count': row.unit_count or 0,
+            'amount_rmb': row.amount_rmb or 0,
+            'expected_ship_date': row.expected_ship_date,
+            'is_manual': bool(row.is_manual),
+            'created_by': row.created_by,
+            'created_by_name': row.created_by_name or record.updated_by_name,
+        }
+
     if ladders:
         contracts = {}
         for c in LedgerContract.query.filter(LedgerContract.ladder_no.in_(ladders)).all():
@@ -543,34 +579,61 @@ def save_draft(data_month, module_name, payload, user):
         previous = _previous_month(data_month)
         for ladder in ladders:
             contract = contracts.get(ladder)
+            existing = existing_by_ladder.get(ladder)
+            if existing is None:
+                existing = existing_by_norm.get(normalize_ladder(ladder))
+
+            reason = ''
             if contract is None:
-                rejected.append({'ladder_no': ladder, 'reason': '台账中无此梯号'})
+                reason = '台账中无此梯号'
+            elif resolve_module(contract, module_map) != module_name:
+                reason = '不属于本模块'
+            elif normalize_ladder(contract.ladder_no) in previous_ladders:
+                reason = f'已在 {previous} 发货明细中，将自动结转'
+
+            if reason:
+                if existing is not None:
+                    kept_rows.append(_snapshot_existing(existing))
+                    retained.append({'ladder_no': ladder, 'reason': reason})
+                    warnings.append(f'{ladder}：{reason}，已保留原勾选')
+                else:
+                    rejected.append({'ladder_no': ladder, 'reason': reason})
                 continue
-            if resolve_module(contract, module_map) != module_name:
-                rejected.append({'ladder_no': ladder, 'reason': '不属于本模块'})
-                continue
-            if normalize_ladder(contract.ladder_no) in previous_ladders:
-                rejected.append({
-                    'ladder_no': ladder,
-                    'reason': f'已在 {previous} 发货明细中，将自动结转',
-                })
-                continue
+
+            kept_rows.append({
+                'ladder_no': contract.ladder_no or ladder,
+                'contract_no': contract.contract_no or '',
+                'unit_count': contract.unit_count or 0,
+                'amount_rmb': contract.contract_amount_rmb or 0,
+                'expected_ship_date': expected_dates.get(ladder),
+                'is_manual': manual_flags[ladder],
+                'created_by': getattr(user, 'id', None),
+                'created_by_name': record.updated_by_name,
+            })
+
+    if not has_selection_payload:
+        if existing_rows:
+            retained = [
+                {'ladder_no': row.ladder_no or '', 'reason': '本次未传勾选明细，已保留原勾选'}
+                for row in existing_rows
+            ]
+            warnings.append('本次未传勾选明细，已保留原有发货勾选')
+    else:
+        ShipSelection.query.filter_by(
+            data_month=data_month, module_name=module_name
+        ).delete(synchronize_session=False)
+        for row_data in kept_rows:
             db.session.add(ShipSelection(
                 data_month=data_month,
                 module_name=module_name,
-                contract_no=contract.contract_no or '',
-                ladder_no=contract.ladder_no or ladder,
-                unit_count=contract.unit_count or 0,
-                amount_rmb=contract.contract_amount_rmb or 0,
-                expected_ship_date=expected_dates.get(ladder),
-                is_manual=manual_flags[ladder],
-                created_by=getattr(user, 'id', None),
-                created_by_name=record.updated_by_name,
+                **row_data,
             ))
 
     db.session.commit()
     entry = get_entry(data_month, module_name)
     entry['rejected'] = rejected
+    entry['retained'] = retained
+    entry['warnings'] = warnings
     return entry
 
 
@@ -668,7 +731,7 @@ def _module_row(data_month, module_name):
 
 def get_summary(data_month, modules=None):
     """汇总：全部（或指定）模块的签排发 6 列 + 回款/费用 5 列 + 合计行"""
-    module_list = list(modules) if modules else all_modules()
+    module_list = list(modules) if modules is not None else all_modules()
     rows = [_module_row(data_month, m) for m in module_list]
 
     total = {key: 0.0 for key in METRIC_KEYS}
@@ -755,7 +818,7 @@ def export_forecast(data_month, modules=None):
 
 def export_shipping(data_month, modules=None):
     """Excel 2：预计能发货的合同号梯号明细"""
-    module_list = list(modules) if modules else all_modules()
+    module_list = list(modules) if modules is not None else all_modules()
     ships = ShipSelection.query.filter(
         ShipSelection.data_month == data_month,
         ShipSelection.module_name.in_(module_list),

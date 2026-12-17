@@ -17,13 +17,11 @@ import pandas as pd
 import openpyxl
 import generate_report
 
-# 共用常量（backend/dashboards/contract_completion/constants.py）
+# 动态主数据（backend/dashboards/contract_completion/master_data.py）
 _BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
-from dashboards.contract_completion.constants import (  # noqa: E402
-    ACCESSORY_MODULES, ACCESSORY_ALIASES,
-)
+from dashboards.contract_completion import master_data as md  # noqa: E402
 
 
 def safe_float(v):
@@ -45,6 +43,18 @@ def match_date(col_values, target_month):
     return col_values.astype(str).str.startswith(target_month, na=False)
 
 
+def _resolved_module_series(series):
+    def _resolve(value):
+        if pd.isna(value):
+            return ''
+        text = str(value).strip()
+        if not text:
+            return ''
+        return md.resolve_active_module_name(text) or text
+
+    return series.map(_resolve)
+
+
 def compute_trade_amounts_from_a(df_a, target_month):
     """从报表a计算配件模块（配件-1/2/3/4）的签单额(G)和排产额(M)
 
@@ -56,8 +66,9 @@ def compute_trade_amounts_from_a(df_a, target_month):
     返回: {('配件-1', 'sign'): 万元, ('配件-1', 'prod'): 万元, ...}
     """
     result = {}
-    for module_name in ACCESSORY_MODULES:
-        mask_mod = df_a.iloc[:, 54].astype(str).str.strip().replace(ACCESSORY_ALIASES) == module_name
+    resolved_modules = _resolved_module_series(df_a.iloc[:, 54])
+    for module_name in md.get_accessory_modules():
+        mask_mod = resolved_modules == module_name
 
         # 签单额: K列日期匹配
         mask_sign = mask_mod & match_date(df_a.iloc[:, 10], target_month)
@@ -82,8 +93,9 @@ def compute_trade_amounts_from_b(df_b, target_month):
     返回: {('配件-1', 'ship'): 万元, ('配件-2', 'ship'): 万元}
     """
     result = {}
-    for module_name in ACCESSORY_MODULES:
-        mask_mod = df_b.iloc[:, 15].astype(str).str.strip().replace(ACCESSORY_ALIASES) == module_name
+    resolved_modules = _resolved_module_series(df_b.iloc[:, 15])
+    for module_name in md.get_accessory_modules():
+        mask_mod = resolved_modules == module_name
         mask_date = match_date(df_b.iloc[:, 6], target_month)
         mask = mask_mod & mask_date
         ship_sum = df_b.loc[mask, df_b.columns[12]].apply(safe_float).sum()
@@ -93,11 +105,17 @@ def compute_trade_amounts_from_b(df_b, target_month):
 
 
 def find_module_rows(ws, module_names):
-    """在模板B列查找模块名所在行号，返回 {模块名: 行号}"""
+    """在模板B列查找模块名所在行号，兼容旧名和当前活跃名。"""
     result = {}
+    wanted = set(module_names)
     for row in range(5, ws.max_row + 1):
         b_val = str(ws.cell(row=row, column=2).value or "").strip()
-        if b_val in module_names:
+        if not b_val:
+            continue
+        resolved = md.resolve_active_module_name(b_val) or b_val
+        if resolved in wanted:
+            result[resolved] = row
+        elif b_val in wanted:
             result[b_val] = row
     return result
 
@@ -115,7 +133,8 @@ def fill_trade_cells(report_path, source_dir, target_month):
     wb = openpyxl.load_workbook(report_path)
     ws = wb.active
 
-    rows = find_module_rows(ws, set(ACCESSORY_MODULES))
+    accessory_modules = md.get_accessory_modules()
+    rows = find_module_rows(ws, set(accessory_modules))
 
     # 列映射: G=签单额, M=排产额, S=发货额
     # (模块名, 类型) → 模板列字母
@@ -126,7 +145,7 @@ def fill_trade_cells(report_path, source_dir, target_month):
     }
     type_to_col = {"sign": "G", "prod": "M", "ship": "S"}
 
-    for mod_name in ACCESSORY_MODULES:
+    for mod_name in accessory_modules:
         if mod_name not in rows:
             print(f"  [警告] 模板中未找到模块: {mod_name}")
             continue

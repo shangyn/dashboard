@@ -10,8 +10,9 @@ from sqlalchemy import func, or_
 from models import db
 from dashboards.contract_completion.models import (
     LedgerContract, CountryMapping, PaymentCollection, AnnualTarget,
-    TradeModuleData, OverseasDiff, ShipmentData,
+    TradeModuleData, OverseasDiff, ShipmentData, ModuleMaster, ModuleAlias,
 )
+from dashboards.contract_completion import master_data as md
 
 # ── 缓存 ──────────────────────────────────────────────────
 
@@ -29,9 +30,10 @@ def _get_data_fingerprint():
     （本函数在多 worker 下是唯一的跨进程失效手段，勿删。）
     """
 
-    def _sig(model, *filters):
+    def _sig(model, *filters, time_col=None):
         """返回 "行数@最近上传时间" """
-        q = db.session.query(func.count(model.id), func.max(model.uploaded_at))
+        stamp = getattr(model, time_col) if time_col else model.uploaded_at
+        q = db.session.query(func.count(model.id), func.max(stamp))
         if filters:
             q = q.filter(*filters)
         count, latest = q.one()
@@ -51,6 +53,16 @@ def _get_data_fingerprint():
         _sig(ShipmentData),
         (date.today() - timedelta(days=1)).isoformat(),
     ]
+    for model, column in (
+        (ModuleMaster, 'updated_at'),
+        (ModuleAlias, 'created_at'),
+        (AnnualTarget, 'created_at'),
+    ):
+        try:
+            parts.append(_sig(model, time_col=column))
+        except Exception:
+            db.session.rollback()
+            parts.append('%s@unavailable' % model.__tablename__)
     return "|".join(parts)
 
 
@@ -62,12 +74,7 @@ def invalidate_two_year_cache():
 
 
 # ── 常量 ──────────────────────────────────────────────────
-# 大区 / 模块 / 类别 / 年度指标集中在 constants.py（2026-09-30 大区重构）
-
-from dashboards.contract_completion.constants import (  # noqa: E402,F401
-    REGION_ORDER, REGION_DISPLAY, MODULE_REGION,
-    CATEGORY_MAP, PERSON_MAP, ANNUAL_TARGETS, TRADE_MODULES_ORDER,
-)
+# 运行期大区 / 模块 / 类别 / 年度指标统一来自 master_data（数据库优先）
 
 METRIC_CONFIG = [
     {"id": "sign_units",      "name": "年签单台",   "unit": "台",   "type": "count"},
@@ -114,26 +121,39 @@ def _safe_ratio(numerator, denominator):
     return round(float(numerator) / float(denominator), 4)
 
 
-# 改造梯统一归属的大区（配件-1/2/3/4、改造 → 陈 = 大区1）
-_GAIZAO_REGION = MODULE_REGION.get('改造', '')
-
-
 def _normalize_region(region, module):
-    """大区名归一化：源表写法（陈/刘）→展示名；历史口径（如 '商贸合计'）按模块回落"""
-    region = REGION_DISPLAY.get(region, region)
-    if region in REGION_ORDER:
-        return region
-    return MODULE_REGION.get(module or '', region or '')
+    """大区名归一化：源表写法/历史口径统一按动态主数据回落。"""
+    resolved_module = md.resolve_active_module_name(module) or module or ''
+    normalized = md.normalize_region(region)
+    if normalized and normalized in md.get_region_order():
+        return normalized
+    module_region = md.get_module_region(resolved_module)
+    return module_region or normalized or ''
+
+
+def _is_active_summary_module(module_name):
+    """主数据启用后，汇总只统计当前活跃模块；未启用主数据时保持兼容。"""
+    if not module_name:
+        return False
+    if md.has_module_master():
+        return bool(md.resolve_active_module_name(module_name))
+    return True
 
 
 def _load_mapping():
     """加载国家映射表 → {country: {region, module, manager, salesperson}}"""
     mappings = CountryMapping.query.all()
-    return {m.country: {
-        'region': m.region,
-        'module': m.module_name,
-        'manager': m.module_manager, 'salesperson': m.salesperson,
-    } for m in mappings}
+    result = {}
+    for m in mappings:
+        raw_module = m.module_name or ''
+        module = md.resolve_active_module_name(raw_module) or raw_module
+        result[m.country] = {
+            'region': _normalize_region(m.region or '', module),
+            'module': module,
+            'manager': m.module_manager,
+            'salesperson': m.salesperson,
+        }
+    return result
 
 
 def _load_targets(year, region_only=True):
@@ -146,6 +166,26 @@ def _load_targets(year, region_only=True):
     for t in targets:
         key = (t.region, t.module_name, t.metric_key)
         result[key] = t.target_value
+    metric_map = {
+        'sign_units': 'sign_units', 'sign_amount': 'sign_amount',
+        'schedule_units': 'schedule_units', 'schedule_amount': 'schedule_amount',
+        'ship_units': 'ship_units', 'ship_amount': 'ship_amount',
+        'payment': 'payment_amount', 'payment_amount': 'payment_amount',
+    }
+    dynamic = md.get_annual_targets(year)
+    if region_only:
+        if not result:
+            for (region, _module), values in dynamic.items():
+                for field, metric_key in metric_map.items():
+                    if field in values:
+                        key = (region, '', metric_key)
+                        result[key] = result.get(key, 0) + (values.get(field) or 0)
+    else:
+        for (region, module), values in dynamic.items():
+            for field, metric_key in metric_map.items():
+                key = (region, module, metric_key)
+                if key not in result and field in values:
+                    result[key] = values.get(field) or 0
     return result
 
 
@@ -153,7 +193,8 @@ def _resolve_contract(c, mapping, unmatched_list):
     """解析合同 → (region, module, manager, salesperson) 或加入unmatched"""
     # 报表a/b 的行在上传时已写入 mapped_region/mapped_module，直接使用
     if c.source in ('report_a', 'report_b'):
-        module = c.mapped_module or ''
+        raw_module = c.mapped_module or ''
+        module = md.resolve_active_module_name(raw_module) or raw_module
         region = _normalize_region(c.mapped_region or '', module)
         return (region, module, '', '')
 
@@ -170,11 +211,13 @@ def _resolve_contract(c, mapping, unmatched_list):
         return None
 
     region = cm['region']
-    module = cm['module']
-    # 产品型号含"改造" → 强制模块="改造"，大区取改造所属大区
+    module = md.resolve_active_module_name(cm['module']) or cm['module']
+    # 产品型号含"改造" → 归入动态改造模块，大区取改造模块所属大区
     if c.product_type and '改造' in str(c.product_type):
-        module = '改造'
-        region = _GAIZAO_REGION or region
+        renovation = md.get_renovation_module()
+        if renovation:
+            module = renovation
+            region = _normalize_region('', renovation) or region
 
     return (region, module, cm['manager'], cm['salesperson'])
 
@@ -208,6 +251,8 @@ def _compute_aggregations(year, mapping, unmatched_list):
         if resolved is None:
             continue
         region, module, manager, sp = resolved
+        if not _is_active_summary_module(module):
+            continue
 
         # 初始化
         if region not in region_data:
@@ -221,33 +266,33 @@ def _compute_aggregations(year, mapping, unmatched_list):
 
         # 大区级累加
         rd = region_data[region]
-        md = module_data[mod_key]
+        mod_entry = module_data[mod_key]
 
         # 签单：按签订日期
         if c.sign_date and year_start <= c.sign_date <= year_end:
             rd['sign_units'] += c.unit_count or 0
             rd['sign_amount'] += c.contract_amount_rmb or 0
-            md['sign_units'] += c.unit_count or 0
-            md['sign_amount'] += c.contract_amount_rmb or 0
+            mod_entry['sign_units'] += c.unit_count or 0
+            mod_entry['sign_amount'] += c.contract_amount_rmb or 0
 
         # 排产：按排产日期
         if c.schedule_date and year_start <= c.schedule_date <= year_end:
             rd['schedule_units'] += c.unit_count or 0
             rd['schedule_amount'] += c.contract_amount_rmb or 0
-            md['schedule_units'] += c.unit_count or 0
-            md['schedule_amount'] += c.contract_amount_rmb or 0
+            mod_entry['schedule_units'] += c.unit_count or 0
+            mod_entry['schedule_amount'] += c.contract_amount_rmb or 0
 
         # 发货：按发货日期
         if c.delivery_date and year_start <= c.delivery_date <= year_end:
             rd['ship_units'] += c.unit_count or 0
             rd['ship_amount'] += c.contract_amount_rmb or 0
-            md['ship_units'] += c.unit_count or 0
-            md['ship_amount'] += c.contract_amount_rmb or 0
+            mod_entry['ship_units'] += c.unit_count or 0
+            mod_entry['ship_amount'] += c.contract_amount_rmb or 0
 
         # 2021年前排产未发货（排产<2022 且 未发货）
         if c.schedule_date and c.schedule_date < date(2022, 1, 1):
             if not c.delivery_date or c.delivery_date > date.today():
-                md['prev_schedule_not_shipped'] += c.unit_count or 0
+                mod_entry['prev_schedule_not_shipped'] += c.unit_count or 0
 
         # 业务员维度
         if sp:
@@ -296,14 +341,15 @@ def _compute_aggregations(year, mapping, unmatched_list):
     # 建立合同号→(region,module,sp)的快速查找
     contract_lookup = {}
     for c in contracts:
-        if c.contract_no and c.contract_no not in contract_lookup:
-            cm = mapping.get(c.country) if c.country else None
-            if cm:
-                contract_lookup[c.contract_no] = (cm['region'], cm['module'], cm['salesperson'])
-            elif c.mapped_region:
-                contract_lookup[c.contract_no] = (
-                    _normalize_region(c.mapped_region, c.mapped_module or ''),
-                    c.mapped_module or '', '')
+        if not c.contract_no or c.contract_no in contract_lookup:
+            continue
+        resolved = _resolve_contract(c, mapping, [])
+        if not resolved:
+            continue
+        pregion, pmodule, _manager, psp = resolved
+        if not _is_active_summary_module(pmodule):
+            continue
+        contract_lookup[c.contract_no] = (pregion, pmodule, psp)
 
     for p in payments:
         info = contract_lookup.get(p.contract_no)
@@ -336,7 +382,7 @@ def _build_region_summary(region_data, targets, year):
     result = []
     grand = {m['id']: {'target': 0.0, 'actual': 0.0} for m in METRIC_CONFIG}
 
-    for region in REGION_ORDER:
+    for region in md.get_region_order():
         rd = region_data.get(region, {})
         entry = {'region': region, 'metrics': {}}
         for m in METRIC_CONFIG:
@@ -374,17 +420,21 @@ def _build_module_detail(module_data, targets, region_filter):
     subtotal = {m['id']: {'target': 0.0, 'actual': 0.0} for m in METRIC_CONFIG}
     prev_shipped_total = 0
 
-    # 按大区顺序 + 模块名排序
+    region_order = md.get_region_order()
+    module_order = md.get_module_sort_order()
     sorted_modules = sorted(module_data.values(), key=lambda x: (
-        REGION_ORDER.index(x['region']) if x['region'] in REGION_ORDER else 99,
+        region_order.index(x['region']) if x['region'] in region_order else 99,
+        module_order.get(x['module'], 9999),
         x['module']
     ))
 
-    for md in sorted_modules:
-        if region_filter and md['region'] != region_filter:
+    for item in sorted_modules:
+        if not _is_active_summary_module(item['module']):
+            continue
+        if region_filter and item['region'] != region_filter:
             continue
 
-        if md['region'] != current_region:
+        if item['region'] != current_region:
             # 输出上一大区小计
             if current_region:
                 st_entry = {
@@ -402,25 +452,25 @@ def _build_module_detail(module_data, targets, region_filter):
                     }
                 result.append(st_entry)
 
-            current_region = md['region']
+            current_region = item['region']
             subtotal = {m['id']: {'target': 0.0, 'actual': 0.0} for m in METRIC_CONFIG}
             prev_shipped_total = 0
 
-        tk = {(md['region'], md['module'], mk): targets.get((md['region'], md['module'], mk), 0)
+        tk = {(item['region'], item['module'], mk): targets.get((item['region'], item['module'], mk), 0)
               for mk in [m['id'] for m in METRIC_CONFIG]}
 
         entry = {
             'type': 'module', 'row_type': 'data',
-            'region': md['region'], 'module_name': md['module'],
-            'module_manager': md.get('manager', ''),
-            'prev_schedule_not_shipped': md.get('prev_schedule_not_shipped', 0),
+            'region': item['region'], 'module_name': item['module'],
+            'module_manager': item.get('manager', ''),
+            'prev_schedule_not_shipped': item.get('prev_schedule_not_shipped', 0),
             'metrics': {},
         }
         for m in METRIC_CONFIG:
             mk = m['id']
             # 指标（cc_annual_target）金额单位即为万元；实际值由元转万元
-            t_val = _norm_target(targets.get((md['region'], md['module'], mk), 0), m['type'])
-            a_val = md.get(mk, 0)
+            t_val = _norm_target(targets.get((item['region'], item['module'], mk), 0), m['type'])
+            a_val = item.get(mk, 0)
             if m['type'] == 'amount':
                 a_val = _to_wan(a_val)
             else:
@@ -429,7 +479,7 @@ def _build_module_detail(module_data, targets, region_filter):
             entry['metrics'][mk] = {'target': t_val, 'actual': a_val, 'ratio': ratio}
             subtotal[mk]['target'] += t_val
             subtotal[mk]['actual'] += a_val
-        prev_shipped_total += md.get('prev_schedule_not_shipped', 0)
+        prev_shipped_total += item.get('prev_schedule_not_shipped', 0)
         result.append(entry)
 
     # 最后一个大区的小计
@@ -547,7 +597,7 @@ def get_region_summary(year=2026, region_filter=None):
         'regions': regions,
         'grand_total': grand,
         'metric_config': METRIC_CONFIG,
-        'region_order': REGION_ORDER,
+        'region_order': md.get_region_order(),
         'unmatched_count': len(unmatched),
     }
 
@@ -564,7 +614,7 @@ def get_module_detail(year=2026, region_filter=None):
         'year': year,
         'modules': modules,
         'metric_config': METRIC_CONFIG,
-        'region_order': REGION_ORDER,
+        'region_order': md.get_region_order(),
         'unmatched_count': len(unmatched),
     }
 
@@ -665,7 +715,7 @@ def get_unmatched_contracts():
 
 def get_regions():
     """可用大区列表"""
-    return {'regions': REGION_ORDER}
+    return {'regions': md.get_region_order()}
 
 
 # ── 两年对比表 (核心新功能) ──────────────────────────────
@@ -714,7 +764,7 @@ AZT_MODULE_MAP = {
 
 def _get_category(module_name):
     """获取模块的市场类别，优先精确匹配，其次模板映射"""
-    return CATEGORY_MAP.get(module_name, '')
+    return md.get_category(module_name)
 
 
 def get_two_year_comparison(include_personal=False):
@@ -749,21 +799,27 @@ def get_two_year_comparison(include_personal=False):
     # 加载国家映射表
     mapping = _load_mapping()
     contract_map = {}  # contract_no → (region, module)
+    renovation_module = md.get_renovation_module()
     for c in LedgerContract.query.filter(
         LedgerContract.source == 'ledger'
     ).all():
         if c.contract_no and c.country:
             # 改造梯回款归入「改造」模块所属大区（与签约/排产/发货逻辑一致）
             if c.product_type and '改造' in str(c.product_type):
-                contract_map[c.contract_no] = (_GAIZAO_REGION, '改造')
+                if renovation_module:
+                    contract_map[c.contract_no] = (
+                        _normalize_region('', renovation_module), renovation_module)
             else:
                 cm = mapping.get(c.country)
-                if cm:
+                if cm and _is_active_summary_module(cm['module']):
                     contract_map[c.contract_no] = (cm['region'], cm['module'])
 
     # 补充 AZT 合同映射（这些合同台账中不存在，通过固定映射归入模块）
-    for azt_cn, azt_module in AZT_MODULE_MAP.items():
-        region = MODULE_REGION.get(azt_module)
+    for azt_cn, azt_module_raw in AZT_MODULE_MAP.items():
+        azt_module = md.resolve_active_module_name(azt_module_raw) or azt_module_raw
+        if not _is_active_summary_module(azt_module):
+            continue
+        region = md.get_module_region(azt_module) or _normalize_region('', azt_module)
         if region:
             contract_map[azt_cn] = (region, azt_module)
 
@@ -794,14 +850,20 @@ def get_two_year_comparison(include_personal=False):
     seen_modules = set()
     for cm in mapping.values():
         r, m = cm['region'], cm['module']
-        if not r or not m:
+        if not r or not m or not _is_active_summary_module(m):
             continue
         key = (r, m)
         if key not in seen_modules:
             seen_modules.add(key)
             agg[key] = _new_entry(r, m)
     # 年度指标中的全部模块预填充（含无国家绑定的商贸/配件/新模块），确保即使无合同数据也展示
-    for (region, module), targets in ANNUAL_TARGETS.items():
+    for (region, module) in md.get_annual_targets(year_curr):
+        module = md.resolve_active_module_name(module) or module
+        if not module or not _is_active_summary_module(module):
+            continue
+        region = _normalize_region(region, module)
+        if not region:
+            continue
         key = (region, module)
         if key not in seen_modules:
             seen_modules.add(key)
@@ -820,16 +882,23 @@ def get_two_year_comparison(include_personal=False):
     ).all():
         # 确定 region / module
         if c.source in ('report_a', 'report_b'):
-            module = c.mapped_module or ''
+            raw_module = c.mapped_module or ''
+            module = md.resolve_active_module_name(raw_module) or raw_module
+            if not _is_active_summary_module(module):
+                continue
             region = _normalize_region(c.mapped_region or '', module)
         elif c.product_type and '改造' in str(c.product_type):
             # 真实改造梯优先按产品型号归入「改造」，不要求国家先在映射表里
-            module = '改造'
-            region = _GAIZAO_REGION
+            module = renovation_module
+            if not module:
+                continue
+            region = _normalize_region('', module)
         elif c.country and c.country in mapping:
             cm = mapping[c.country]
             region = cm['region']
             module = cm['module']
+            if not _is_active_summary_module(module):
+                continue
         else:
             continue  # 未匹配的跳过
 
@@ -881,9 +950,10 @@ def get_two_year_comparison(include_personal=False):
 
         # 报表a个人业绩：额外按人名归属到大区模块
         # 只认新模块体系：旧模块名/旧大区名的历史行跳过（重传报表a 后即为新名）
-        personal_region = MODULE_REGION.get(c.personal_module or '')
-        if include_personal and c.source == 'report_a' and personal_region:
-            pd = _ensure(personal_region, c.personal_module)
+        personal_module = md.resolve_active_module_name(c.personal_module or '')
+        personal_region = _normalize_region('', personal_module) if personal_module else ''
+        if include_personal and c.source == 'report_a' and personal_region and personal_module:
+            pd = _ensure(personal_region, personal_module)
             # 签订（只加金额，不加台数）
             if c.sign_date:
                 if prev_start <= c.sign_date <= prev_end:
@@ -1009,14 +1079,25 @@ def get_two_year_comparison(include_personal=False):
         """加载指定年份的海外差值 {module_name: {sign_diff, schedule_diff, ship_diff, payment_diff}}"""
         lookup = {}
         for od in OverseasDiff.query.filter_by(data_year=year).all():
-            lookup[od.module_name] = {
+            raw_module = od.module_name or ''
+            if raw_module == '印度':
+                raw_module = '印度公建'
+            module = md.resolve_active_module_name(raw_module) or raw_module
+            if not _is_active_summary_module(module):
+                continue
+            values = {
                 'sign_diff': od.sign_diff,
                 'schedule_diff': od.schedule_diff,
                 'ship_diff': od.ship_diff,
                 'payment_diff': od.payment_diff,
             }
-        if '印度' in lookup:
-            lookup['印度公建'] = lookup.pop('印度')
+            if module in lookup:
+                existing = lookup[module]
+                for key, value in values.items():
+                    if value is not None:
+                        existing[key] = (existing.get(key) or 0) + value
+            else:
+                lookup[module] = values
         return lookup
 
     overseas_prev = _load_overseas_lookup(year_prev)
@@ -1048,14 +1129,21 @@ def get_two_year_comparison(include_personal=False):
     _shipment_by_module = {}
     for (_sk_r, _sk_m), _sk_d in agg.items():
         _shipment_by_module.setdefault(_sk_m, _sk_d)  # 模块名 → 条目；重复模块取第一个
+    renovation_module = md.get_renovation_module()
     for _sd in ShipmentData.query.filter_by(data_year=2025).all():
-        _entry = _shipment_by_module.get(_sd.module_name)
+        raw_module = _sd.module_name or ''
+        if raw_module == '印度':
+            raw_module = '印度公建'
+        resolved_module = md.resolve_active_module_name(raw_module) or raw_module
+        if not _is_active_summary_module(resolved_module):
+            continue
+        _entry = _shipment_by_module.get(resolved_module)
         if _entry is None:
             continue  # Excel 有、但当前映射/指标里没有的模块，安全跳过
         _entry['ship_units_prev'] = int(_sd.ship_units or 0)
         _entry['ship_amount_prev'] = float(_sd.ship_amount or 0)  # 元；_make_row 内 _wan 会 /10000 取整
         # 改造模块的台数需从「国际总计」发货台数中排除（与签订/排产台数口径一致）
-        if _sd.module_name == '改造':
+        if renovation_module and resolved_module == renovation_module:
             gaizao_true_units['ship_units_prev'] += int(_sd.ship_units or 0)
 
     # ── 注入商贸模块汇总数据（从商贸数据.xlsx上传，两年） ──
@@ -1066,28 +1154,34 @@ def get_two_year_comparison(include_personal=False):
         仅覆盖非零字段，避免配件-1/2的payment-only记录覆盖合同级签单/排产/发货数据
         """
         for td in TradeModuleData.query.filter_by(data_year=year).all():
-            tmod = td.module_name
-            if tmod in MODULE_REGION:
-                d = _ensure(MODULE_REGION[tmod], tmod)
-                if td.sign_amount:
-                    d[f'sign_amount_{suffix}'] = td.sign_amount
-                if td.schedule_amount:
-                    d[f'schedule_amount_{suffix}'] = td.schedule_amount
-                if td.ship_amount:
-                    d[f'ship_amount_{suffix}'] = td.ship_amount
-                if td.payment_amount:
-                    d[f'payment_{suffix}'] = td.payment_amount
+            tmod = md.resolve_active_module_name(td.module_name or '') or (td.module_name or '')
+            if not tmod or not _is_active_summary_module(tmod):
+                continue
+            tregion = md.get_module_region(tmod) or _normalize_region('', tmod)
+            if not tregion:
+                continue
+            d = _ensure(tregion, tmod)
+            if td.sign_amount:
+                d[f'sign_amount_{suffix}'] = td.sign_amount
+            if td.schedule_amount:
+                d[f'schedule_amount_{suffix}'] = td.schedule_amount
+            if td.ship_amount:
+                d[f'ship_amount_{suffix}'] = td.ship_amount
+            if td.payment_amount:
+                d[f'payment_{suffix}'] = td.payment_amount
 
     _inject_trade_data(year_prev, 'prev')
     _inject_trade_data(year_curr, 'curr')
 
     # 大区排序
-    region_order = list(REGION_ORDER)
+    region_order = list(md.get_region_order())
+    module_order = md.get_module_sort_order()
 
     # 收集所有模块并按大区排序（商贸/配件已并入大区，不再单列）
     normal_entries = list(agg.items())
     normal_entries.sort(key=lambda x: (
         region_order.index(x[1]['region']) if x[1]['region'] in region_order else 99,
+        module_order.get(x[1]['module'], 9999),
         x[1]['module']
     ))
 
@@ -1186,9 +1280,14 @@ def get_annual_completion(include_personal=False):
             return None
         return round(actual / target, 4)
 
+    annual_targets = md.get_annual_targets(today.year)
+    person_map = md.get_person_map()
+
     # 预计算各区域的子模块指标合计，用于 subtotal 行
     region_targets = {}
-    for (r, m), t in ANNUAL_TARGETS.items():
+    for (r, m), t in annual_targets.items():
+        if not _is_active_summary_module(m):
+            continue
         if r not in region_targets:
             region_targets[r] = {k: 0 for k in _METRIC_KEYS}
             region_targets[r]['_person'] = ''
@@ -1198,7 +1297,7 @@ def get_annual_completion(include_personal=False):
         region_targets[r]['_backlog'] += t.get('backlog_units', 0)
 
     # 大区排序
-    region_order = list(REGION_ORDER)
+    region_order = list(md.get_region_order())
 
     result_rows = []
     seq = 0
@@ -1216,7 +1315,7 @@ def get_annual_completion(include_personal=False):
         }
 
         # 取模块年度指标
-        target = ANNUAL_TARGETS.get((region, module), {})
+        target = annual_targets.get((region, module), {})
 
         if typ in ('data', 'trade'):
             seq += 1
@@ -1228,7 +1327,7 @@ def get_annual_completion(include_personal=False):
                 entry[mk + '_target'] = tgt
                 entry[mk + '_actual'] = actual
                 entry[mk + '_ratio'] = _ratio(actual, tgt)
-            entry['person'] = PERSON_MAP.get(module, '')
+            entry['person'] = person_map.get(module, '')
             entry['backlog_units'] = 0
 
         elif typ == 'subtotal':
@@ -1247,7 +1346,7 @@ def get_annual_completion(include_personal=False):
             # Grand total: actual from row, target from sum of all
             all_target = {k: 0 for k in _METRIC_KEYS}
             all_backlog = 0
-            for t in ANNUAL_TARGETS.values():
+            for t in annual_targets.values():
                 for k in _METRIC_KEYS:
                     all_target[k] += t.get(k, 0)
                 all_backlog += t.get('backlog_units', 0)

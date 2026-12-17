@@ -25,13 +25,11 @@ from generate_dashboard import read_dashboard_data, read_table_rows, generate_ht
 # ============================================================
 TEMPLATE_NAME = "签单排产发货_模板.xlsx"
 
-# 大区/模块常量与「合同完成情况」共用一份
+# 动态主数据（大区、模块、商贸/配件/改造分类）
 _BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
-from dashboards.contract_completion.constants import (  # noqa: E402
-    REGION_ORDER, MODULE_REGION, TRADE_MODULES_ORDER,
-)
+from dashboards.contract_completion import master_data as md  # noqa: E402
 
 # 预算 Excel 列名关键词（按列名搜索，兼容"签单"和"签订"两种命名）
 BUDGET_COL_KEYWORDS = {
@@ -68,6 +66,25 @@ def _find_col_by_keywords(headers, keywords):
     return None
 
 
+_FORECAST_FIELDS = (
+    "sign_units", "sign_amount", "prod_units", "prod_amount",
+    "ship_units", "ship_amount",
+)
+
+
+def _normalize_module_name(raw):
+    text = str(raw or '').strip()
+    if not text:
+        return ''
+    return md.resolve_active_module_name(text) or text
+
+
+def _accumulate_forecast(target, mod_name, values):
+    entry = target.setdefault(mod_name, {field: 0.0 for field in _FORECAST_FIELDS})
+    for field in _FORECAST_FIELDS:
+        entry[field] = entry.get(field, 0.0) + _safe_float(values.get(field))
+
+
 def build_forecast_from_budget(budget_file_path, target_month):
     """从预算 Excel 读取预测数据。
     返回: {module_name: {sign_units, sign_amount, prod_units, prod_amount, ship_units, ship_amount}}
@@ -99,14 +116,15 @@ def build_forecast_from_budget(budget_file_path, target_month):
         if not module_name:
             continue
 
-        forecast[module_name] = {
+        module_name = _normalize_module_name(module_name)
+        _accumulate_forecast(forecast, module_name, {
             "sign_units": _safe_float(ws.cell(row=r, column=col_sign_units).value) if col_sign_units else 0,
             "sign_amount": _safe_float(ws.cell(row=r, column=col_sign_amount).value) if col_sign_amount else 0,
             "prod_units": _safe_float(ws.cell(row=r, column=col_prod_units).value) if col_prod_units else 0,
             "prod_amount": _safe_float(ws.cell(row=r, column=col_prod_amount).value) if col_prod_amount else 0,
             "ship_units": _safe_float(ws.cell(row=r, column=col_ship_units).value) if col_ship_units else 0,
             "ship_amount": _safe_float(ws.cell(row=r, column=col_ship_amount).value) if col_ship_amount else 0,
-        }
+        })
 
     wb.close()
     print(f"[V3] 预算文件读取完成: {len(forecast)} 个模块")
@@ -148,7 +166,13 @@ def build_forecast_from_json():
     latest_file = json_files[0]
 
     with open(latest_file, "r", encoding="utf-8") as f:
-        forecast = json.load(f)
+        data = json.load(f)
+
+    forecast = {}
+    for mod_name, vals in data.items():
+        normalized = _normalize_module_name(mod_name)
+        if normalized:
+            _accumulate_forecast(forecast, normalized, vals or {})
 
     month_str = os.path.basename(latest_file).replace("budget_forecast_", "").replace(".json", "")
     print(f"[V3] 预算JSON读取完成: {len(forecast)} 个模块 ← {month_str}")
@@ -179,6 +203,7 @@ def build_stats_from_db(target_month):
     })
 
     month_prefix = target_month  # "2026-08"
+    renovation = md.get_renovation_module()
 
     for c in contracts:
         # 排除已作废合同
@@ -189,9 +214,9 @@ def build_stats_from_db(target_month):
         module_name = None
         country = c.country or ""
 
-        # 产品型号含"改造" → 强制归入改造模块（与旧流程/两年对比口径一致）
-        if c.product_type and '改造' in str(c.product_type):
-            module_name = '改造'
+        # 产品型号含“改造” → 归属当前活跃改造模块（与旧流程/两年对比口径一致）
+        if renovation and c.product_type and '改造' in str(c.product_type):
+            module_name = renovation
         else:
             # 先看映射表
             if country in mapping:
@@ -204,6 +229,7 @@ def build_stats_from_db(target_month):
                 module_name = c.mapped_module
         if not module_name:
             continue
+        module_name = _normalize_module_name(module_name)
 
         # 签单
         if c.sign_date and str(c.sign_date).startswith(month_prefix):
@@ -226,45 +252,62 @@ def build_stats_from_db(target_month):
 
 
 def build_region_modules_from_db():
-    """构建 {大区: [模块名列表]}（常量 MODULE_REGION 为准，映射表兜底）。
+    """构建 {大区: [模块名列表]}（动态模块主数据为准，映射表兜底）。
     返回: OrderedDict
     """
     from dashboards.contract_completion.models import CountryMapping
 
-    region_modules = OrderedDict()
-    for region in REGION_ORDER:
-        region_modules[region] = []
+    region_order = list(md.get_region_order())
+    active_modules = md.get_active_modules()
+    has_master = md.has_module_master()
+    trade_order = list(md.get_trade_modules_order())
+    trade_index = {name: index for index, name in enumerate(trade_order)}
+    by_region_normal = OrderedDict((region, []) for region in region_order)
+    by_region_trade = OrderedDict((region, []) for region in region_order)
 
-    trade_order = list(TRADE_MODULES_ORDER)
-    by_region_normal = {r: [] for r in region_modules}
-    by_region_trade = {r: [] for r in region_modules}
+    def ensure_region(region):
+        if region not in by_region_normal:
+            by_region_normal[region] = []
+            by_region_trade[region] = []
+        return region
 
-    # 1) 常量里的模块→大区（含暂无国家绑定的商贸/配件/新模块）
-    for module, region in MODULE_REGION.items():
-        bucket = by_region_trade if module in trade_order else by_region_normal
-        bucket.setdefault(region, [])
+    # 1) 动态主数据里的活跃模块（含暂无国家绑定的商贸/配件/新模块）
+    for item in active_modules:
+        module = item.get('module_name') or ''
+        if not module:
+            continue
+        region = md.normalize_region(
+            item.get('region') or md.get_module_region(module)
+        ) or '未分类'
+        region = ensure_region(region)
+        bucket = by_region_trade if (module in trade_index or md.is_trade_like_module(module)) else by_region_normal
         if module not in bucket[region]:
             bucket[region].append(module)
 
-    for region in region_modules:
-        # 商贸/配件/改造排在各自大区末尾，便于阅读
-        trade = sorted(by_region_trade.get(region, []),
-                       key=lambda m: trade_order.index(m) if m in trade_order else 99)
-        region_modules[region] = by_region_normal.get(region, []) + trade
+    # 2) 主数据尚未初始化时，映射表里出现的新模块兜底补充
+    if not has_master:
+        covered = {(r, m) for r, mods in by_region_normal.items() for m in mods}
+        covered.update((r, m) for r, mods in by_region_trade.items() for m in mods)
+        for m in CountryMapping.query.order_by(CountryMapping.region, CountryMapping.module_name).all():
+            region = md.normalize_region(m.region or '')
+            module = _normalize_module_name(m.module_name or '')
+            if not region or not module or (region, module) in covered:
+                continue
+            region = ensure_region(region)
+            bucket = by_region_trade if md.is_trade_like_module(module) else by_region_normal
+            bucket[region].append(module)
+            covered.add((region, module))
 
-    # 2) 映射表里出现、但常量未覆盖的模块（防漏）
-    covered = {(r, m) for r, mods in region_modules.items() for m in mods}
-    for m in CountryMapping.query.order_by(CountryMapping.region, CountryMapping.module_name).all():
-        region = m.region or ""
-        module = m.module_name or ""
-        if not region or not module or (region, module) in covered:
-            continue
-        region_modules.setdefault(region, [])
-        region_modules[region].append(module)
-        covered.add((region, module))
-
-    # 去除空大区
-    region_modules = OrderedDict((k, v) for k, v in region_modules.items() if v)
+    region_modules = OrderedDict()
+    for region in by_region_normal:
+        normal = by_region_normal.get(region, [])
+        trade = sorted(
+            by_region_trade.get(region, []),
+            key=lambda m: (trade_index.get(m, 999), m),
+        )
+        modules = normal + trade
+        if modules:
+            region_modules[region] = modules
 
     print(f"[V3] 映射表加载完成: {len(region_modules)} 个大区, {sum(len(v) for v in region_modules.values())} 个模块")
     return region_modules

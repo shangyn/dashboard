@@ -6,9 +6,9 @@ outside that scope and never write to existing business tables.
 import datetime as dt
 import re
 
-from dashboards.contract_completion.constants import MODULE_REGION, REGION_DISPLAY
 from dashboards.contract_completion.models import LedgerContract, PaymentCollection
 from dashboards.contract_completion.services import get_annual_completion, get_two_year_comparison
+from dashboards.contract_completion import master_data as md
 from module_business_detail.services import _build_ladder_rows, _monthly_actual
 from monthly_forecast import services as mf_svc
 from monthly_forecast.models import MonthlyInput, ShipSelection, Submission
@@ -507,10 +507,14 @@ def performance(scope, args=None):
         comparison_row = comparison_rows.get(module) or {}
         plan_row = plan_rows.get(module) or {}
         actual_row = actual_rows.get(module) or {}
-        region = annual_row.get('region') or comparison_row.get('region') or MODULE_REGION.get(module, '')
+        region = (
+            annual_row.get('region')
+            or comparison_row.get('region')
+            or md.get_module_region(module)
+        )
         item = {
             'module_name': module,
-            'region': REGION_DISPLAY.get(region, region),
+            'region': md.normalize_region(region),
             'annual': _annual_values(annual_row, comparison_row, year, current_year),
         }
         if month:

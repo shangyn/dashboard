@@ -678,6 +678,18 @@ function notifyRejected(rejected) {
   ElMessage.warning(`以下梯号未保存：${text}`)
 }
 
+function notifyWarnings(data) {
+  const warnings = data.warnings || []
+  if (warnings.length) {
+    ElMessage.warning({ message: `保存提示：${warnings.join('；')}`, duration: 6000 })
+    return
+  }
+  const retained = data.retained || []
+  if (!retained.length) return
+  const text = retained.map((item) => `${item.ladder_no}（${item.reason}）`).join('、')
+  ElMessage.warning({ message: `以下梯号已保留原勾选：${text}`, duration: 6000 })
+}
+
 async function handleSave() {
   saving.value = true
   try {
@@ -685,6 +697,7 @@ async function handleSave() {
     const data = res.data || {}
     applyEntry(data)
     notifyRejected(data.rejected)
+    notifyWarnings(data)
     ElMessage.success('已保存')
   } catch (error) {
     // 响应拦截器已统一提示
@@ -700,6 +713,7 @@ async function handleSubmit() {
     const data = res.data || {}
     applyEntry(data)
     notifyRejected(data.rejected)
+    notifyWarnings(data)
     ElMessage.success(`已提交，留存版本 v${data.version || 1}`)
   } catch (error) {
     // 响应拦截器已统一提示

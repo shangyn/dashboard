@@ -23,13 +23,27 @@ from ship_tracking.services import (
     _audit, _dump, _loads, all_modules, can_import, default_month, iso,
     normalize_month, today, week_start,
 )
+from dashboards.contract_completion import master_data as md
 
 MODULE_OVERRIDES = {
     'DHT-261237T': '俄罗斯（东部）',
     '124': '俄罗斯（东部）',
 }
+
+
+def _resolve_module_name(raw):
+    """模块名统一折算到当前活跃模块；主数据启用后不再保留已删除/未知模块。"""
+    text = normalize_text(raw)
+    if not text:
+        return ''
+    resolved = md.resolve_active_module_name(text)
+    if resolved:
+        return resolved
+    if md.has_module_master():
+        return ''
+    return text
 PLAN_FLAGS = {
-    'duplicate_source', 'module_mapped', 'invalid_expected_date',
+    'duplicate_source', 'module_mapped', 'module_unresolved', 'invalid_expected_date',
     'used_whole_ship_date', 'expected_from_seven_day', 'missing_expected_date', 'missing_project',
     'committed_plan_changed', 'plan_removed_committed', 'plan_removed_booked',
     'plan_removed_shipped',
@@ -119,13 +133,25 @@ def _clean_plan_row(row, row_number, ledger, seen, columns):
         source_units = 1
     unit_each = source_units / float(len(ladders))
     module_raw = _field(row, columns, 'module')
-    base_module = module_raw
+    if module_raw in MODULE_OVERRIDES:
+        base_module = _resolve_module_name(MODULE_OVERRIDES[module_raw])
+    else:
+        base_module = _resolve_module_name(module_raw)
     if base_module in MODULE_OVERRIDES:
-        base_module = MODULE_OVERRIDES[base_module]
+        base_module = _resolve_module_name(MODULE_OVERRIDES[base_module])
     if not base_module:
-        base_module = MODULE_OVERRIDES.get(contract_no, '')
+        base_module = _resolve_module_name(MODULE_OVERRIDES.get(contract_no, ''))
     ledger_row = ledger.get(canonical_ladder(ladders[0]), {})
-    ledger_module = ledger_row.get('mapped_module') or ledger_row.get('personal_module') or ''
+    ledger_module = _resolve_module_name(
+        ledger_row.get('mapped_module') or ledger_row.get('personal_module') or ''
+    )
+    module_raw_text = normalize_text(module_raw)
+    if (module_raw_text and md.has_module_master() and not base_module):
+        issues.append(_issue(
+            row_number, 'warning', 'module_unresolved',
+            '模块「%s」不在当前模块主数据中，已按台账模块/未归属处理' % module_raw_text,
+            row, columns,
+        ))
     module = base_module or ledger_module or '未归属'
     # 只有文件显式给了模块、或台账命中模块时，才允许覆盖已有行的模块。
     module_explicit = bool(base_module or ledger_module)
@@ -139,7 +165,7 @@ def _clean_plan_row(row, row_number, ledger, seen, columns):
     business_date = parse_excel_date(business_expected_raw)
     seven_day_date = parse_excel_date(seven_day_raw)
     flags = set()
-    if base_module and base_module != module_raw:
+    if base_module and normalize_text(base_module) != normalize_text(module_raw):
         flags.add('module_mapped')
     # 预计发货日期只取「业务预计发货时间」和「7日前发货」两列（按表头识别）；
     # 「整梯发货日期」仅作展示，不再兜底。
@@ -908,9 +934,10 @@ def _forecast_plan_items(month):
     ).all()
     latest = {}
     for sub in submissions:
-        if sub.module_name in latest:
+        sub_module = _resolve_module_name(sub.module_name) or normalize_text(sub.module_name)
+        if sub_module in latest:
             continue
-        latest[sub.module_name] = sub
+        latest[sub_module] = sub
     if not latest:
         raise ValueError('该月份没有已提交的模块填报')
 
@@ -935,6 +962,7 @@ def _forecast_plan_items(month):
     module_mismatch = 0
     module_breakdown = {}
     for module, sub, sel, ladder in selections:
+        module = _resolve_module_name(module) or normalize_text(module)
         entry = module_breakdown.setdefault(
             module, {'version': sub.version, 'selections': 0}
         )
@@ -957,7 +985,9 @@ def _forecast_plan_items(month):
             ))
             continue
         flags = ['from_monthly_forecast']
-        ledger_module = normalize_text(ledger_row.get('mapped_module'))
+        ledger_module = _resolve_module_name(
+            ledger_row.get('mapped_module') or ledger_row.get('personal_module') or ''
+        )
         if ledger_module and ledger_module != module:
             flags.append('forecast_module_mismatch')
             module_mismatch += 1

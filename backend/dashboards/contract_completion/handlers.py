@@ -13,9 +13,7 @@ from models import db
 from dashboards.contract_completion.models import (
     LedgerContract, CountryMapping, PaymentCollection, ScheduleTracking
 )
-from dashboards.contract_completion.constants import (
-    MODULE_REGION, REGION_DISPLAY, ACCESSORY_MODULES, ACCESSORY_ALIASES,
-)
+from dashboards.contract_completion import master_data as md
 
 
 # ── 工具函数 ──────────────────────────────────────────────
@@ -260,147 +258,9 @@ def _is_invalid(v):
 
 
 def parse_country_mapping(file_path: str) -> dict:
-    """解析国家-市场-业务员.xlsx Sheet3 → cc_country_mapping（全量替换）
-
-    Sheet3 结构: A=国家, B=2025模块, C=2025大区, D=2026模块, E=2026大区
-    使用 D/E 列（2026年映射）作为国家→模块/大区的对应关系。
-
-    健壮性设计：
-    - 重复国家：保留第一次出现，跳过后续，记录警告
-    - D/E 无效（#N/A/0/None/空）：跳过该行，输出到 unmatched_mapping.txt
-    - Sheet 检测：优先匹配 Sheet3，回退到第3个sheet
-    - 列检测：先按固定位置，表头不对则自动探测
-    """
-    uploads_dir = os.path.join(
-        os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
-        'uploads'
-    )
-    os.makedirs(uploads_dir, exist_ok=True)
-
-    try:
-        wb = openpyxl.load_workbook(file_path, data_only=True)
-
-        # ── 定位 Sheet ──
-        ws = None
-        for sn in wb.sheetnames:
-            if sn == 'Sheet3':
-                ws = wb[sn]
-                break
-        if ws is None:
-            for sn in wb.sheetnames:
-                if 'Sheet3' in sn:
-                    ws = wb[sn]
-                    break
-        if ws is None and len(wb.sheetnames) >= 3:
-            ws = wb[wb.sheetnames[2]]
-        if ws is None:
-            ws = wb.active
-
-        # ── 定位列 ──
-        col_country = 1   # A列
-        col_module = 4    # D列（2026年对应模块）
-        col_region = 5    # E列（2026对应大区）
-
-        header_a = _safe_str(ws.cell(row=1, column=1).value)
-        header_d = _safe_str(ws.cell(row=1, column=4).value)
-        # 如果表头不符合预期，自动探测
-        if header_a and '国家' not in header_a:
-            for c in range(1, min(ws.max_column + 1, 10)):
-                v = _safe_str(ws.cell(row=1, column=c).value)
-                if '国家' in v:
-                    col_country = c
-                elif '2026' in v and '模块' in v:
-                    col_module = c
-                elif '2026' in v and '大区' in v:
-                    col_region = c
-
-        # ── 清空并重新导入（同一事务）──
-        from sqlalchemy import delete as sa_delete
-        db.session.execute(sa_delete(CountryMapping))
-
-        total = 0
-        skipped_invalid = []   # D/E 无效的
-        skipped_dup = []       # 重复国家
-
-        seen_countries = set()
-
-        for r in range(2, ws.max_row + 1):
-            raw_country = ws.cell(row=r, column=col_country).value
-            country = _safe_str(raw_country)
-            if not country:
-                continue
-
-            raw_d = ws.cell(row=r, column=col_module).value
-            raw_e = ws.cell(row=r, column=col_region).value
-
-            # 检查 D/E 无效 → 记录并跳过
-            if _is_invalid(raw_d) or _is_invalid(raw_e):
-                skipped_invalid.append((country, raw_d, raw_e))
-                continue
-
-            # 检查重复国家 → 保留第一个，跳过后续
-            if country in seen_countries:
-                skipped_dup.append(country)
-                continue
-            seen_countries.add(country)
-
-            mapping = CountryMapping(
-                country=country,
-                module_name=_safe_str(raw_d),
-                # 源表大区写法（陈/刘）→ 展示名（大区1/大区2）
-                region=REGION_DISPLAY.get(_safe_str(raw_e), _safe_str(raw_e)),
-                module_manager='',
-                salesperson='',
-            )
-            db.session.add(mapping)
-            total += 1
-
-        db.session.commit()
-        wb.close()
-
-        # ── 输出报告文件 ──
-        report_lines = []
-        report_lines.append(f"国家映射导入报告 - {datetime.now().strftime('%Y-%m-%d %H:%M')}")
-        report_lines.append(f"源文件Sheet3: A=国家 D=2026模块 E=2026大区")
-        report_lines.append("=" * 60)
-        report_lines.append(f"成功导入: {total} 条")
-        report_lines.append(f"重复跳过: {len(skipped_dup)} 条（同名国家保留首次出现）")
-        report_lines.append(f"无效跳过: {len(skipped_invalid)} 条（D/E为#N/A/0/空）")
-        report_lines.append("")
-
-        if skipped_dup:
-            report_lines.append(f"[重复国家]")
-            for c in skipped_dup:
-                report_lines.append(f"  {c}")
-            report_lines.append("")
-
-        if skipped_invalid:
-            report_lines.append(f"[无效映射 D/E为#N/A/0/空]")
-            report_lines.append(f"{'国家':<30} {'D(2026模块)':<25} {'E(2026大区)'}")
-            report_lines.append("-" * 70)
-            for country, d_val, e_val in skipped_invalid:
-                report_lines.append(f"{country:<30} {str(d_val):<25} {str(e_val)}")
-            report_lines.append("")
-
-        filepath = os.path.join(uploads_dir, 'mapping_report.txt')
-        with open(filepath, 'w', encoding='utf-8') as f:
-            f.write('\n'.join(report_lines))
-
-        # ── 返回 ──
-        parts = [f"导入 {total} 条国家映射"]
-        if skipped_dup:
-            parts.append(f"{len(skipped_dup)} 条重复跳过")
-        if skipped_invalid:
-            parts.append(f"{len(skipped_invalid)} 条无效跳过")
-        return {
-            "success": True,
-            "message": "，".join(parts),
-            "rows": total,
-        }
-
-    except Exception as e:
-        db.session.rollback()
-        return {"success": False, "message": f"映射表解析失败: {str(e)}", "rows": 0}
+    """导入国家-市场-业务员表，刷新模块主数据并迁移历史数据。"""
+    from dashboards.contract_completion import mapping_import
+    return mapping_import.parse_country_mapping(file_path)
 
 
 # ── Handler 3: 回款明细 ───────────────────────────────────
@@ -580,22 +440,28 @@ def _parse_payment_openpyxl(file_path: str) -> dict:
 
 # ── Handler 4: 报表a（配件签单+排产） ──────────────
 
-# 商贸/配件/改造模块（个人业绩跳过集合，含名称变体）
-_TRADE_SKIP_MODULES = {
-    '商贸-1', '商贸1', '商贸-2', '商贸2', '商贸-3', '商贸3', '商贸-4', '商贸4',
-    '配件-1', '配件-2', '配件-3', '配件3', '配件-4', '配件4',
-    '改造', '更新改造',
-}
-
-
 def _normalize_accessory(name):
-    """配件模块名归一化；非配件模块返回原值"""
-    return ACCESSORY_ALIASES.get(name, name)
+    """配件模块名归一化：兼容旧名、别名并映射到当前活跃模块。"""
+    raw = _safe_str(name)
+    if not raw:
+        return ''
+    accessories = md.get_accessory_modules()
+    resolved = md.resolve_active_module_name(raw, active_names=accessories)
+    return resolved or md.resolve_active_module_name(raw) or raw
 
 
 def _build_module_region_map():
-    """模块 -> 大区（判定报表a个人业绩归属哪个大区）；来源 constants.MODULE_REGION"""
-    return dict(MODULE_REGION)
+    """模块 -> 大区（动态主数据）。"""
+    return md.get_module_region_map()
+
+
+def _is_trade_skip_module(module_name):
+    """商贸/配件/改造模块（个人业绩跳过），支持改名和历史别名。"""
+    raw = _safe_str(module_name)
+    if not raw:
+        return False
+    resolved = md.resolve_active_module_name(raw) or raw
+    return md.is_trade_like_module(resolved) or md.is_trade_like_module(raw)
 
 
 _PERSON_SHEET_NAMES = ('模块-模主-助理', '任命令模块-模主', '模主+助理对应模块')
@@ -649,11 +515,14 @@ def _clean_person_name(value):
 
 
 def _load_person_module_map():
-    """读取业务员表「模块-模主-助理」→ {人名: 模块}；失败返回空
+    """加载人名 -> 模块映射；优先使用数据库模块主数据。
 
     值与旧「整梯模块对应表」口径一致：模主 + 助理 都算模块归属人，
     因为报表a 的 col56（订单备注）可能写模主，也可能写助理。
     """
+    if md.has_module_master():
+        return md.get_person_module_map(include_assistants=True)
+
     import openpyxl
     path = _latest_person_file()
     if not path:
@@ -676,6 +545,14 @@ def _load_person_module_map():
                     col_module = cells.index('模块')
                     person_cols = [i for i, c in enumerate(cells)
                                    if c in ('模主', '助理', '助理2', '业务员', '姓名')]
+                    # 助理列可能有两列，第二列表头为空（D:E 两列助理都读取）。
+                    for i, c in enumerate(cells):
+                        if c == '助理':
+                            j = i + 1
+                            while j < len(cells) and cells[j] in ('', '助理', '助理2', '助理3'):
+                                if j not in person_cols:
+                                    person_cols.append(j)
+                                j += 1
                 continue
             module = cells[col_module] if col_module < len(cells) else ''
             if not module or module == '模块':
@@ -692,8 +569,8 @@ def _load_person_module_map():
 
 def _resolve_personal_target(person2mod, mod2region, person_name):
     """根据报表a col56 人名，返回 (module, region)；商贸/配件/无法判定时返回 (None, None)"""
-    target_mod = person2mod.get(person_name, '')
-    if not target_mod or target_mod in _TRADE_SKIP_MODULES:
+    target_mod = md.resolve_active_module_name(person2mod.get(person_name, '')) or ''
+    if not target_mod or _is_trade_skip_module(target_mod):
         return None, None
     region = mod2region.get(target_mod)
     if not region:
@@ -716,11 +593,12 @@ def parse_report_a(file_path: str) -> dict:
         # 个人业绩归属：加载 姓名->模块 与 模块->大区 映射
         person2mod = _load_person_module_map()
         mod2region = _build_module_region_map()
+        accessory_modules = set(md.get_accessory_modules())
 
         trade_rows = []
         for r in range(1, ws.nrows):
             module_name = _normalize_accessory(_safe_str(ws.cell_value(r, 54)))
-            if module_name not in ACCESSORY_MODULES:
+            if module_name not in accessory_modules:
                 continue
 
             sign_date = _safe_date_xlrd(wb, ws.cell_value(r, 10))
@@ -761,7 +639,7 @@ def parse_report_a(file_path: str) -> dict:
                     contract_no=tr['contract_no'],
                     project_name=tr['project_name'],
                     mapped_module=tr['module_name'],
-                    mapped_region=MODULE_REGION.get(tr['module_name'], ''),
+                    mapped_region=md.get_module_region(tr['module_name']),
                     product_status='',
                     sign_date=tr['sign_date'],
                     contract_amount_rmb=tr['contract_amount_rmb'],
@@ -779,7 +657,7 @@ def parse_report_a(file_path: str) -> dict:
                     contract_no=tr['contract_no'],
                     project_name=tr['project_name'],
                     mapped_module=tr['module_name'],
-                    mapped_region=MODULE_REGION.get(tr['module_name'], ''),
+                    mapped_region=md.get_module_region(tr['module_name']),
                     product_status='',
                     schedule_date=tr['schedule_date'],
                     contract_amount_rmb=tr['contract_amount_rmb'],
@@ -820,10 +698,11 @@ def parse_report_b(file_path: str) -> dict:
         # M(col12): 总金额（人民币）
         # P(col15): 模块
 
+        accessory_modules = set(md.get_accessory_modules())
         trade_rows = []
         for r in range(1, ws.nrows):
             module_name = _normalize_accessory(_safe_str(ws.cell_value(r, 15)))
-            if module_name not in ACCESSORY_MODULES:
+            if module_name not in accessory_modules:
                 continue
 
             ship_date = _safe_date_xlrd(wb, ws.cell_value(r, 6))
@@ -853,7 +732,7 @@ def parse_report_b(file_path: str) -> dict:
                     contract_no=tr['contract_no'],
                     project_name=tr['project_name'],
                     mapped_module=tr['module_name'],
-                    mapped_region=MODULE_REGION.get(tr['module_name'], ''),
+                    mapped_region=md.get_module_region(tr['module_name']),
                     product_status='',
                     delivery_date=tr['delivery_date'],
                     contract_amount_rmb=tr['contract_amount_rmb'],
@@ -910,7 +789,7 @@ def parse_overseas_diff(file_path: str) -> dict:
         for c in range(3, ws.max_column + 1):
             v = _safe_str(ws.cell(row=1, column=c).value)
             if v and v != '总':
-                modules.append((c, v))
+                modules.append((c, md.resolve_active_module_name(v) or v))
 
         if not modules:
             wb.close()
@@ -958,7 +837,11 @@ def parse_overseas_diff(file_path: str) -> dict:
                 val = ws.cell(row=r, column=col).value
                 if val is not None and str(val).strip() not in ('', '-'):
                     try:
-                        data_by_year[current_year][module_name][field] = round(float(val), 4)
+                        number = round(float(val), 4)
+                        old = data_by_year[current_year][module_name][field]
+                        data_by_year[current_year][module_name][field] = (
+                            number if old is None else round(old + number, 4)
+                        )
                     except (ValueError, TypeError):
                         pass
 
@@ -1034,14 +917,19 @@ def _parse_trade_data_impl(file_path: str, data_year: int) -> dict:
 
         # 先扫描 Excel 收集模块名，避免误删其他来源的同年数据（如配件回款）
         module_names_in_file = set()
+        raw_module_names_in_file = set()
         for r in range(2, ws.max_row + 1):
-            mn = _safe_str(ws.cell(row=r, column=col_map.get('module', 1)).value)
-            if mn and any(kw in mn for kw in ('商贸', '配件')):
+            raw_mn = _safe_str(ws.cell(row=r, column=col_map.get('module', 1)).value)
+            if not raw_mn:
+                continue
+            mn = md.resolve_active_module_name(raw_mn) or raw_mn
+            if md.is_trade_like_module(mn) or md.is_trade_like_module(raw_mn):
                 module_names_in_file.add(mn)
+                raw_module_names_in_file.add(raw_mn)
 
         # 只删除本文件涉及的模块（不影响配件回款等其他来源）
         from sqlalchemy import delete as sa_delete
-        for mn in module_names_in_file:
+        for mn in (module_names_in_file | raw_module_names_in_file):
             db.session.execute(
                 sa_delete(TradeModuleData).where(
                     TradeModuleData.data_year == data_year,
@@ -1052,11 +940,12 @@ def _parse_trade_data_impl(file_path: str, data_year: int) -> dict:
 
         total = 0
         for r in range(2, ws.max_row + 1):
-            module_name = _safe_str(ws.cell(row=r, column=col_map.get('module', 1)).value)
-            if not module_name:
+            raw_module_name = _safe_str(ws.cell(row=r, column=col_map.get('module', 1)).value)
+            if not raw_module_name:
                 continue
+            module_name = md.resolve_active_module_name(raw_module_name) or raw_module_name
             # 处理商贸/配件模块
-            if not any(kw in module_name for kw in ('商贸', '配件')):
+            if not (md.is_trade_like_module(module_name) or md.is_trade_like_module(raw_module_name)):
                 continue
 
             def _get(col_key):
@@ -1131,9 +1020,10 @@ def parse_shipment_data_2025(file_path: str) -> dict:
         # 按模块聚合：module_name -> [台数, 合同额(元)]
         agg = {}
         for r in range(2, ws.max_row + 1):
-            module_name = _safe_str(ws.cell(row=r, column=col_map['module']).value)
-            if not module_name:
+            raw_module_name = _safe_str(ws.cell(row=r, column=col_map['module']).value)
+            if not raw_module_name:
                 continue
+            module_name = md.resolve_active_module_name(raw_module_name) or raw_module_name
             units = _safe_float(ws.cell(row=r, column=col_map['units']).value)
             amount = _safe_float(ws.cell(row=r, column=col_map['amount_rmb']).value)
             cur = agg.setdefault(module_name, [0, 0.0])
@@ -1168,8 +1058,9 @@ def parse_shipment_data_2025(file_path: str) -> dict:
 # ── Handler 8: 配件回款 ─────────────────────────────────
 
 def parse_accessories_payment(file_path: str) -> dict:
-    """解析配件回款.xls → 筛选回款日期>=2026-01-01的配件-1/配件-2回款
-    按模块汇总G列(回款额人民币,元)，写入 TradeModuleData（仅payment字段）
+    """解析配件回款.xls → 筛选回款日期>=2026-01-01的活跃配件模块回款。
+
+    按模块汇总G列(回款额人民币,元)，写入 TradeModuleData（仅payment字段）。
     """
     from dashboards.contract_completion.models import TradeModuleData
     from datetime import date
@@ -1181,11 +1072,13 @@ def parse_accessories_payment(file_path: str) -> dict:
         # 2026-01-01 Excel serial number
         cutoff_serial = 46023
 
-        totals = {'配件-1': 0.0, '配件-2': 0.0}
+        accessory_modules = md.get_accessory_modules()
+        totals = {name: 0.0 for name in accessory_modules}
 
         for r in range(3, ws.nrows):  # 跳过标题行
-            module = _safe_str(ws.cell_value(r, 8))  # I列：模块
-            if module not in ('配件-1', '配件-2'):
+            raw_module = _safe_str(ws.cell_value(r, 8))  # I列：模块
+            module = md.resolve_active_module_name(raw_module, active_names=accessory_modules)
+            if not module:
                 continue
 
             pay_serial = ws.cell_value(r, 7)  # H列：回款日期
@@ -1198,12 +1091,18 @@ def parse_accessories_payment(file_path: str) -> dict:
 
         wb.release_resources()
 
-        # 仅删除配件-1/配件-2的2026年记录（不影响商贸1/2/3等）
+        # 仅删除当前活跃配件模块的2026年记录（不影响商贸模块）
         from sqlalchemy import delete as sa_delete
+        accessory_set = set(accessory_modules)
+        legacy_names = set()
+        for alias_name, target_name in md.get_alias_map().items():
+            if target_name in accessory_set:
+                legacy_names.add(alias_name)
+        delete_names = accessory_set | legacy_names
         db.session.execute(
             sa_delete(TradeModuleData).where(
                 TradeModuleData.data_year == 2026,
-                TradeModuleData.module_name.in_(['配件-1', '配件-2'])
+                TradeModuleData.module_name.in_(delete_names)
             )
         )
         # 不 commit — 与后续插入在同一事务中
@@ -1224,9 +1123,13 @@ def parse_accessories_payment(file_path: str) -> dict:
 
         db.session.commit()
 
-        wan_1 = round(totals['配件-1'] / 10000)
-        wan_2 = round(totals['配件-2'] / 10000)
-        msg = f"配件回款导入 {total} 条（2026年）：配件-1={wan_1}万元，配件-2={wan_2}万元"
+        detail = '，'.join(
+            f"{name}={round(amount / 10000)}万元"
+            for name, amount in totals.items() if amount > 0
+        )
+        msg = f"配件回款导入 {total} 条（2026年）"
+        if detail:
+            msg += f"：{detail}"
         return {"success": True, "message": msg, "rows": total}
 
     except Exception as e:
@@ -1366,8 +1269,12 @@ def parse_schedule_tracking(file_path: str) -> dict:
             mapped_region = ""
             mapped_module = ""
             if project_name and project_name in mappings:
-                mapped_region = mappings[project_name].region or ""
-                mapped_module = mappings[project_name].module_name or ""
+                mapping_row = mappings[project_name]
+                raw_module = mapping_row.module_name or ""
+                mapped_module = md.resolve_active_module_name(raw_module) or raw_module
+                mapped_region = md.resolve_region(mapping_row.region or "", mapped_module)
+                if not mapped_region:
+                    mapped_region = mapping_row.region or ""
             elif project_name:
                 mapped_region = "未分类"
                 mapped_module = "未分类"

@@ -250,3 +250,56 @@ class AnnualTarget(db.Model):
         return {c.name: getattr(self, c.name)
                 for c in self.__table__.columns
                 if c.name not in ('id',)}
+
+
+class ModuleMaster(db.Model):
+    """模块主数据 — 由国家-市场-业务员表「模块-模主-助理」自动维护。"""
+    __tablename__ = 'cc_module_master'
+
+    id = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    module_name = db.Column(db.String(100), unique=True, index=True, nullable=False)
+    region = db.Column(db.String(50), default='')
+    owner = db.Column(db.String(100), default='')
+    assistant = db.Column(db.String(100), default='')
+    assistant2 = db.Column(db.String(100), default='')
+    remark = db.Column(db.String(500), default='')
+    category = db.Column(db.String(10), default='')
+    sort_order = db.Column(db.Integer, default=0)
+    is_active = db.Column(db.Boolean, default=True, nullable=False)
+    updated_at = db.Column(db.DateTime, default=datetime.now, onupdate=datetime.now)
+
+    def to_dict(self):
+        return {
+            'module_name': self.module_name,
+            'region': self.region or '',
+            'owner': self.owner or '',
+            'assistant': self.assistant or '',
+            'assistant2': self.assistant2 or '',
+            'remark': self.remark or '',
+            'category': self.category or '',
+            'sort_order': self.sort_order or 0,
+            'is_active': bool(self.is_active),
+        }
+
+
+class ModuleAlias(db.Model):
+    """模块历史别名 — 用于改名/删除兼容和一次性历史数据迁移。"""
+    __tablename__ = 'cc_module_alias'
+    __table_args__ = (
+        db.UniqueConstraint('alias_name', 'target_name', 'alias_type', name='uq_cc_module_alias'),
+    )
+
+    id = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    alias_name = db.Column(db.String(100), index=True, nullable=False)
+    target_name = db.Column(db.String(100), default='')
+    alias_type = db.Column(db.String(20), default='rename')       # rename / deleted / legacy
+    applied_at = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.now)
+
+    def to_dict(self):
+        return {
+            'alias_name': self.alias_name,
+            'target_name': self.target_name or '',
+            'alias_type': self.alias_type or '',
+            'applied_at': self.applied_at.strftime('%Y-%m-%d %H:%M:%S') if self.applied_at else '',
+        }

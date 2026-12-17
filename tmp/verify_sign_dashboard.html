@@ -1,0 +1,797 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>2026年12月签单排产发货看板</title>
+<script src="echarts.min.js"></script>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: linear-gradient(160deg, #f0f2f5 0%, #e3e8ee 50%, #edf0f5 100%);
+    min-height: 100vh;
+    color: #1a2332;
+}
+.container { width: 100%; max-width: 1920px; margin: 0 auto; padding: 36px 24px; }
+
+.hero { text-align: center; margin-bottom: 28px; }
+.hero h1 { font-size: 34px; font-weight: 800; letter-spacing: 3px; color: #0d1b2a; }
+.hero .date { font-size: 18px; color: #8899aa; margin-top: 8px; }
+
+.summary {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 14px;
+    margin-bottom: 36px;
+}
+.summary-card {
+    position: relative;
+    background: #fff;
+    border-radius: 16px;
+    padding: 22px 10px 16px;
+    text-align: center;
+    box-shadow: 0 2px 16px rgba(0,0,0,0.05);
+    transition: all 0.35s cubic-bezier(0.25, 0.46, 0.45, 0.94);
+    cursor: default;
+    overflow: hidden;
+    min-width: 0;
+}
+.summary-card::before {
+    content: '';
+    position: absolute;
+    top: 0; left: 0; right: 0;
+    height: 4px;
+    border-radius: 16px 16px 0 0;
+}
+.summary-card:nth-child(1)::before { background: #4C78A8; }
+.summary-card:nth-child(2)::before { background: #54A867; }
+.summary-card:nth-child(3)::before { background: #C8963C; }
+.summary-card:nth-child(4)::before { background: #5AA3AE; }
+.summary-card:nth-child(5)::before { background: #7BA868; }
+.summary-card:nth-child(6)::before { background: #8C6DB8; }
+.summary-card:hover {
+    transform: translateY(-4px) scale(1.02);
+    box-shadow: 0 12px 32px rgba(0,0,0,0.10);
+}
+.summary-card .sc-label {
+    font-size: 13px; color: #1a2332; margin-bottom: 6px;
+    letter-spacing: 2px; font-weight: 600;
+}
+.summary-card .sc-value {
+    font-size: 36px; font-weight: 800; color: #2563eb; line-height: 1.15;
+}
+.summary-card .sc-unit {
+    font-size: 14px; font-weight: 500; color: #2563eb; margin-left: 1px;
+}
+.summary-card .sc-ratio {
+    display: inline-block;
+    margin-top: 8px;
+    padding: 3px 12px;
+    border-radius: 16px;
+    font-size: 13px; font-weight: 700;
+}
+.ratio-badge-high { background: #ecfdf5; color: #059669; }
+.ratio-badge-mid { background: #eff6ff; color: #2563eb; }
+.ratio-badge-low { background: #ecfdf5; color: #059669; }
+
+.section-title {
+    text-align: center;
+    font-size: 20px;
+    font-weight: 700;
+    color: #0d1b2a;
+    margin-bottom: 16px;
+    letter-spacing: 2px;
+}
+
+.region-legend {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 10px 22px;
+    margin-bottom: 30px;
+    padding: 14px 20px;
+    background: #fff;
+    border-radius: 12px;
+    box-shadow: 0 1px 8px rgba(0,0,0,0.04);
+}
+.legend-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    color: #333;
+    font-weight: 500;
+}
+.legend-dot {
+    width: 10px; height: 10px;
+    border-radius: 3px;
+    flex-shrink: 0;
+}
+
+.charts-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 22px;
+    margin-bottom: 36px;
+}
+.chart-card {
+    background: #fff;
+    border-radius: 16px;
+    padding: 18px 14px 14px;
+    box-shadow: 0 2px 16px rgba(0,0,0,0.05);
+    overflow: hidden;
+    min-width: 0;
+}
+.chart-title {
+    font-size: 16px;
+    font-weight: 700;
+    text-align: left;
+    color: #0d1b2a;
+    margin-bottom: 12px;
+    padding-left: 6px;
+    letter-spacing: 1px;
+}
+.chart-wrap {
+    width: 100%;
+    height: 540px;
+    overflow: hidden;
+}
+
+.toggle-bar {
+    display: flex;
+    justify-content: center;
+    gap: 12px;
+    margin-bottom: 28px;
+}
+.toggle-btn {
+    padding: 10px 36px;
+    border: 2px solid #3b82f6;
+    border-radius: 8px;
+    background: #fff;
+    color: #3b82f6;
+    font-size: 15px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.25s;
+    letter-spacing: 2px;
+}
+.toggle-btn.active {
+    background: #3b82f6;
+    color: #fff;
+}
+.toggle-btn:hover:not(.active) {
+    background: #eff6ff;
+}
+.toggle-btn:focus { outline: none; }
+
+#view-charts.hide { display: none; }
+#view-table { display: none; }
+#view-table.show { display: block; }
+
+.table-wrap {
+    overflow-x: auto;
+    background: #fff;
+    border-radius: 12px;
+    box-shadow: 0 2px 16px rgba(0,0,0,0.05);
+    margin-bottom: 36px;
+}
+.data-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14px;
+}
+.data-table thead th {
+    background: #3b82f6;
+    color: #fff;
+    padding: 5px 4px;
+    font-weight: 600;
+    font-size: 14px;
+    white-space: nowrap;
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    border: 1px solid #dbeafe;
+}
+.data-table thead th.sub-header {
+    background: #60a5fa;
+    padding: 3px 4px;
+}
+.data-table tbody td {
+    padding: 3px 5px;
+    border: 1px solid #e5e7eb;
+    text-align: center;
+    white-space: nowrap;
+    font-size: 14px;
+}
+.data-table .col-a { text-align: center; width: 36px; color: #9ca3af; }
+.data-table .col-b { text-align: left; padding-left: 6px; }
+.data-table .row-subtotal td { background: #D6E4F0; font-weight: 700; font-size: 16px; padding: 6px 5px; }
+.data-table .row-grand td { background: #B4C6E7; font-weight: 800; font-size: 16px; padding: 8px 5px; }
+.data-table .row-normal:nth-child(even) td { background: #f8fafc; }
+.data-table .row-normal:nth-child(even).row-subtotal td { background: #D6E4F0; }
+.data-table .row-region-header td {
+    background: #4c8ef9; color: #fff; font-weight: 600; font-size: 13px;
+    padding: 4px 4px; border: 1px solid #dbeafe;
+}
+.data-table .row-region-header.row-region-subheader td {
+    background: #4c8ef9; font-size: 12px; font-weight: 500;
+}
+
+.ratio-low  { color: #ff00008c !important; font-weight: 600; }
+.ratio-mid  { color: #ff0000 !important; font-weight: 600; }
+.ratio-high { color: #ff0000 !important; font-weight: 600; }
+
+.footer { text-align: center; color: #aab5c0; font-size: 12px; margin-top: 12px; letter-spacing: 1px; }
+
+@media (max-width: 1100px) {
+    .summary { grid-template-columns: repeat(3, 1fr); }
+    .charts-grid { grid-template-columns: 1fr; }
+    .chart-wrap { height: 480px; }
+    .chart-card { padding: 14px 10px 10px; }
+    .container { padding: 20px 16px; }
+}
+@media (max-width: 640px) {
+    .summary { grid-template-columns: repeat(2, 1fr); }
+    .hero h1 { font-size: 22px; }
+    .summary-card .sc-value { font-size: 28px; }
+    .chart-wrap { height: 400px; }
+    .chart-card { padding: 10px 6px 6px; }
+    .chart-title { font-size: 14px; }
+}
+@media (max-width: 480px) {
+    .summary { grid-template-columns: 1fr; }
+    .hero h1 { font-size: 18px; }
+    .hero .subtitle { font-size: 11px; }
+    .summary-card .sc-value { font-size: 22px; }
+    .summary-card .sc-label { font-size: 11px; }
+    .chart-wrap { height: 280px; }
+    .chart-card { padding: 8px 4px 4px; }
+    .chart-title { font-size: 12px; }
+    .data-table { font-size: 11px; }
+    .data-table thead th { font-size: 11px; padding: 4px 3px; }
+    .data-table tbody td { padding: 3px 4px; }
+    .container { padding: 16px 10px; }
+}
+</style>
+</head>
+<body>
+<div class="container">
+
+<div class="hero">
+    <h1>2026年12月签单排产发货看板</h1>
+    <div class="date">报表日期：2026-12-16</div>
+</div>
+
+<div class="summary" id="summary"></div>
+
+<div class="toggle-bar">
+    <button class="toggle-btn active" id="btnCharts" onclick="switchView('charts')">看 板</button>
+    <button class="toggle-btn" id="btnTable" onclick="switchView('table')">图 表</button>
+    <button class="toggle-btn" id="btnExport" onclick="ExportManager.downloadOriginal()">导出Excel</button>
+</div>
+
+<div id="view-charts">
+    <div class="region-legend" id="regionLegend"></div>
+    <div class="charts-grid" id="chartsGrid"></div>
+</div>
+
+<div id="view-table">
+    <div class="table-wrap">
+        <table class="data-table">
+            <tbody id="tableBody"></tbody>
+        </table>
+    </div>
+</div>
+
+<div class="footer">签单排产发货看板 · 数据自动生成</div>
+</div>
+
+<script>
+const DATA = {"regions": [{"name": "大区1合计", "sign_units": {"fc": 0.0, "ac": 0.0, "ratio": 0}, "sign_amount": {"fc": 0.0, "ac": 0.0, "ratio": 0}, "prod_units": {"fc": 0.0, "ac": 0.0, "ratio": 0}, "prod_amount": {"fc": 0.0, "ac": 0.0, "ratio": 0}, "ship_units": {"fc": 644.0, "ac": 0.0, "ratio": 0.0}, "ship_amount": {"fc": 4363.0, "ac": 0.0, "ratio": 0.0}}, {"name": "大区2合计", "sign_units": {"fc": 0.0, "ac": 0.0, "ratio": 0}, "sign_amount": {"fc": 0.0, "ac": 0.0, "ratio": 0}, "prod_units": {"fc": 0.0, "ac": 0.0, "ratio": 0}, "prod_amount": {"fc": 0.0, "ac": 0.0, "ratio": 0}, "ship_units": {"fc": 151.0, "ac": 0.0, "ratio": 0.0}, "ship_amount": {"fc": 1557.0, "ac": 0.0, "ratio": 0.0}}], "grand": {"name": "全国贸合计", "sign_units": {"fc": 0.0, "ac": 0.0, "ratio": 0}, "sign_amount": {"fc": 0.0, "ac": 0.0, "ratio": 0}, "prod_units": {"fc": 0.0, "ac": 0.0, "ratio": 0}, "prod_amount": {"fc": 0.0, "ac": 0.0, "ratio": 0}, "ship_units": {"fc": 795.0, "ac": 0.0, "ratio": 0.0}, "ship_amount": {"fc": 5920.0, "ac": 0.0, "ratio": 0.0}}, "metrics": [{"id": "sign_units", "name": "签单台数", "unit": "台", "fc_col": "C", "ac_col": "D", "ratio_col": "E"}, {"id": "sign_amount", "name": "签单金额", "unit": "万元", "fc_col": "F", "ac_col": "G", "ratio_col": "H"}, {"id": "prod_units", "name": "排产台数", "unit": "台", "fc_col": "I", "ac_col": "J", "ratio_col": "K"}, {"id": "prod_amount", "name": "排产金额", "unit": "万元", "fc_col": "L", "ac_col": "M", "ratio_col": "N"}, {"id": "ship_units", "name": "发货台数", "unit": "台", "fc_col": "O", "ac_col": "P", "ratio_col": "Q"}, {"id": "ship_amount", "name": "发货金额", "unit": "万元", "fc_col": "R", "ac_col": "S", "ratio_col": "T"}], "regionColors": ["#4C78A8", "#54A867", "#C8963C", "#D4645C", "#5AA3AE", "#7BA868", "#E07B42", "#8C6DB8", "#C86C8A"], "innerColors": {"sign_units": "#3b82f6", "sign_amount": "#3b82f6", "prod_units": "#3b82f6", "prod_amount": "#3b82f6", "ship_units": "#3b82f6", "ship_amount": "#3b82f6"}, "tableRows": [{"a": "1", "b": "俄罗斯（中部）", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 43, "P": 0, "Q": 0, "R": 698.09, "S": 0, "T": 0}}, {"a": "2", "b": "俄罗斯（西部）", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 80, "P": 0, "Q": 0, "R": 1223.85, "S": 0, "T": 0}}, {"a": "3", "b": "俄罗斯（东部）", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 38, "P": 0, "Q": 0, "R": 383.59, "S": 0, "T": 0}}, {"a": "4", "b": "罗斯托夫", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 4, "P": 0, "Q": 0, "R": 51.71, "S": 0, "T": 0}}, {"a": "5", "b": "哈巴", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 0, "P": 0, "Q": 0, "R": 0, "S": 0, "T": 0}}, {"a": "6", "b": "俄罗斯（西南）", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 26, "P": 0, "Q": 0, "R": 485.5, "S": 0, "T": 0}}, {"a": "7", "b": "俄罗斯（中南）", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 37, "P": 0, "Q": 0, "R": 385.06, "S": 0, "T": 0}}, {"a": "8", "b": "莫斯科", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 0, "P": 0, "Q": 0, "R": 0, "S": 0, "T": 0}}, {"a": "9", "b": "叶卡", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 0, "P": 0, "Q": 0, "R": 0, "S": 0, "T": 0}}, {"a": "10", "b": "新西", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 0, "P": 0, "Q": 0, "R": 0, "S": 0, "T": 0}}, {"a": "11", "b": "印度私营", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 17, "P": 0, "Q": 0, "R": 176.23, "S": 0, "T": 0}}, {"a": "12", "b": "沙特工厂", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 0, "P": 0, "Q": 0, "R": 0, "S": 0, "T": 0}}, {"a": "13", "b": "沙特-1", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 71, "P": 0, "Q": 0, "R": 0, "S": 0, "T": 0}}, {"a": "14", "b": "阿联酋", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 6, "P": 0, "Q": 0, "R": 53.37, "S": 0, "T": 0}}, {"a": "15", "b": "哈萨克斯坦-1", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 23, "P": 0, "Q": 0, "R": 259.17, "S": 0, "T": 0}}, {"a": "16", "b": "塔吉克/哈萨克斯坦-2", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 27, "P": 0, "Q": 0, "R": 198.68, "S": 0, "T": 0}}, {"a": "17", "b": "哈萨克斯坦-3", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 4, "P": 0, "Q": 0, "R": 19.58, "S": 0, "T": 0}}, {"a": "18", "b": "乌兹别克斯坦-1", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 13, "P": 0, "Q": 0, "R": 111.15, "S": 0, "T": 0}}, {"a": "19", "b": "乌兹别克斯坦（工厂）", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 9, "P": 0, "Q": 0, "R": 48.31, "S": 0, "T": 0}}, {"a": "20", "b": "吉尔吉斯斯坦", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 4, "P": 0, "Q": 0, "R": 30.72, "S": 0, "T": 0}}, {"a": "21", "b": "格鲁吉亚", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 0, "P": 0, "Q": 0, "R": 0, "S": 0, "T": 0}}, {"a": "22", "b": "阿塞拜疆", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 16, "P": 0, "Q": 0, "R": 37.05, "S": 0, "T": 0}}, {"a": "23", "b": "埃及", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 204, "P": 0, "Q": 0, "R": 10, "S": 0, "T": 0}}, {"a": "24", "b": "印度公建", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 0, "P": 0, "Q": 0, "R": 0, "S": 0, "T": 0}}, {"a": "25", "b": "孟加拉1", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 3, "P": 0, "Q": 0, "R": 30.87, "S": 0, "T": 0}}, {"a": "26", "b": "孟加拉2", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 0, "P": 0, "Q": 0, "R": 0, "S": 0, "T": 0}}, {"a": "27", "b": "越南-1", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 1, "P": 0, "Q": 0, "R": 7.8, "S": 0, "T": 0}}, {"a": "28", "b": "越南-2", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 0, "P": 0, "Q": 0, "R": 0, "S": 0, "T": 0}}, {"a": "29", "b": "澳大利亚", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 3, "P": 0, "Q": 0, "R": 31.42, "S": 0, "T": 0}}, {"a": "30", "b": "科威特", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 0, "P": 0, "Q": 0, "R": 0, "S": 0, "T": 0}}, {"a": "31", "b": "乌克兰", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 0, "P": 0, "Q": 0, "R": 0, "S": 0, "T": 0}}, {"a": "32", "b": "巴基斯坦", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 4, "P": 0, "Q": 0, "R": 44.64, "S": 0, "T": 0}}, {"a": "33", "b": "蒙古", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 10, "P": 0, "Q": 0, "R": 58.2, "S": 0, "T": 0}}, {"a": "34", "b": "伊朗", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 1, "P": 0, "Q": 0, "R": 16.64, "S": 0, "T": 0}}, {"a": "35", "b": "配件1", "isSubtotal": false, "isGrand": false, "cols": {"C": "-", "D": "-", "E": "-", "F": 0, "G": 0, "H": 0, "I": "-", "J": "-", "K": "-", "L": 0, "M": 0, "N": 0, "O": "-", "P": "-", "Q": "-", "R": 0, "S": 0, "T": 0}}, {"a": "36", "b": "配件2", "isSubtotal": false, "isGrand": false, "cols": {"C": "-", "D": "-", "E": "-", "F": 0, "G": 0, "H": 0, "I": "-", "J": "-", "K": "-", "L": 0, "M": 0, "N": 0, "O": "-", "P": "-", "Q": "-", "R": 0, "S": 0, "T": 0}}, {"a": "37", "b": "改造", "isSubtotal": false, "isGrand": false, "cols": {"C": "-", "D": "-", "E": "-", "F": 0, "G": 0, "H": 0, "I": "-", "J": "-", "K": "-", "L": 0, "M": 0, "N": 0, "O": "-", "P": "-", "Q": "-", "R": 1.36, "S": 0, "T": 0}}, {"a": "大区1合计", "b": "", "isSubtotal": true, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 644, "P": 0, "Q": 0.0, "R": 4362.990000000001, "S": 0, "T": 0.0}}, {"a": "38", "b": "新加坡市政会", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 1, "P": 0, "Q": 0, "R": 34.78, "S": 0, "T": 0}}, {"a": "39", "b": "新加坡HDB", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 13, "P": 0, "Q": 0, "R": 369.26, "S": 0, "T": 0}}, {"a": "40", "b": "墨西哥-1", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 9, "P": 0, "Q": 0, "R": 115.19, "S": 0, "T": 0}}, {"a": "41", "b": "墨西哥-2", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 10, "P": 0, "Q": 0, "R": 129.19, "S": 0, "T": 0}}, {"a": "42", "b": "加勒比海", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 22, "P": 0, "Q": 0, "R": 155.22, "S": 0, "T": 0}}, {"a": "43", "b": "哥伦比亚", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 18, "P": 0, "Q": 0, "R": 165.76, "S": 0, "T": 0}}, {"a": "44", "b": "马来西亚1", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 0, "P": 0, "Q": 0, "R": 0, "S": 0, "T": 0}}, {"a": "45", "b": "马来西亚2", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 0, "P": 0, "Q": 0, "R": 0, "S": 0, "T": 0}}, {"a": "46", "b": "菲律宾-1", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 0, "P": 0, "Q": 0, "R": 0, "S": 0, "T": 0}}, {"a": "47", "b": "菲律宾-2", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 2, "P": 0, "Q": 0, "R": 14.81, "S": 0, "T": 0}}, {"a": "48", "b": "印尼-1", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 0, "P": 0, "Q": 0, "R": 0, "S": 0, "T": 0}}, {"a": "49", "b": "印尼-2", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 0, "P": 0, "Q": 0, "R": 0, "S": 0, "T": 0}}, {"a": "50", "b": "卡塔尔", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 0, "P": 0, "Q": 0, "R": 0, "S": 0, "T": 0}}, {"a": "51", "b": "巴勒斯坦", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 6, "P": 0, "Q": 0, "R": 50.83, "S": 0, "T": 0}}, {"a": "52", "b": "智利", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 7, "P": 0, "Q": 0, "R": 71.73, "S": 0, "T": 0}}, {"a": "53", "b": "多米尼加", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 4, "P": 0, "Q": 0, "R": 0, "S": 0, "T": 0}}, {"a": "54", "b": "秘鲁-1", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 7, "P": 0, "Q": 0, "R": 80.41, "S": 0, "T": 0}}, {"a": "55", "b": "肯尼亚/坦桑尼亚", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 14, "P": 0, "Q": 0, "R": 0, "S": 0, "T": 0}}, {"a": "56", "b": "尼日利亚/埃塞俄比亚", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 7, "P": 0, "Q": 0, "R": 113.46, "S": 0, "T": 0}}, {"a": "57", "b": "朝鲜-韩国", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 6, "P": 0, "Q": 0, "R": 51.24, "S": 0, "T": 0}}, {"a": "58", "b": "文莱/金三角", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 0, "P": 0, "Q": 0, "R": 0, "S": 0, "T": 0}}, {"a": "59", "b": "泰国", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 1, "P": 0, "Q": 0, "R": 5.12, "S": 0, "T": 0}}, {"a": "60", "b": "马尔代夫", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 6, "P": 0, "Q": 0, "R": 49.68, "S": 0, "T": 0}}, {"a": "61", "b": "日港台", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 0, "P": 0, "Q": 0, "R": 0, "S": 0, "T": 0}}, {"a": "62", "b": "伊拉克", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 9, "P": 0, "Q": 0, "R": 97.23, "S": 0, "T": 0}}, {"a": "63", "b": "阿曼", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 3, "P": 0, "Q": 0, "R": 19.65, "S": 0, "T": 0}}, {"a": "64", "b": "巴西-1", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 0, "P": 0, "Q": 0, "R": 0, "S": 0, "T": 0}}, {"a": "65", "b": "巴西-2", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 0, "P": 0, "Q": 0, "R": 0, "S": 0, "T": 0}}, {"a": "66", "b": "阿根廷", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 0, "P": 0, "Q": 0, "R": 0, "S": 0, "T": 0}}, {"a": "67", "b": "土耳其", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 1, "P": 0, "Q": 0, "R": 0, "S": 0, "T": 0}}, {"a": "68", "b": "非洲法语区", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 2, "P": 0, "Q": 0, "R": 14.02, "S": 0, "T": 0}}, {"a": "69", "b": "南非/安格拉", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 3, "P": 0, "Q": 0, "R": 19.9, "S": 0, "T": 0}}, {"a": "70", "b": "德国西班牙", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 0, "P": 0, "Q": 0, "R": 0, "S": 0, "T": 0}}, {"a": "71", "b": "东欧各国", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 0, "P": 0, "Q": 0, "R": 0, "S": 0, "T": 0}}, {"a": "72", "b": "英国意大利", "isSubtotal": false, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 0, "P": 0, "Q": 0, "R": 0, "S": 0, "T": 0}}, {"a": "73", "b": "商贸1", "isSubtotal": false, "isGrand": false, "cols": {"C": "-", "D": "-", "E": "-", "F": 0, "G": 0, "H": 0, "I": "-", "J": "-", "K": "-", "L": 0, "M": 0, "N": 0, "O": "-", "P": "-", "Q": "-", "R": 0, "S": 0, "T": 0}}, {"a": "74", "b": "商贸2", "isSubtotal": false, "isGrand": false, "cols": {"C": "-", "D": "-", "E": "-", "F": 0, "G": 0, "H": 0, "I": "-", "J": "-", "K": "-", "L": 0, "M": 0, "N": 0, "O": "-", "P": "-", "Q": "-", "R": 0, "S": 0, "T": 0}}, {"a": "大区2合计", "b": "", "isSubtotal": true, "isGrand": false, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 151, "P": 0, "Q": 0.0, "R": 1557.4800000000002, "S": 0, "T": 0.0}}, {"a": "全国贸合计", "b": "", "isSubtotal": false, "isGrand": true, "cols": {"C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0, "L": 0, "M": 0, "N": 0, "O": 795, "P": 0, "Q": 0.0, "R": 5920.470000000001, "S": 0, "T": 0.0}}], "excelB64": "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", "excelFilename": "verify_sign_report.xlsx"};
+
+// ---- helpers ----
+function fmtNum(v) {
+    return Math.round(v).toLocaleString();
+}
+
+function ratioClass(r) {
+    if (r >= 1) return 'ratio-badge-high';
+    if (r >= 0.5) return 'ratio-badge-mid';
+    return 'ratio-badge-low';
+}
+
+// ---- summary cards ----
+(function() {
+    var el = document.getElementById('summary');
+    var grand = DATA.grand;
+    DATA.metrics.forEach(function(m) {
+        var d = grand[m.id];
+        var pct = (d.ratio * 100).toFixed(1);
+        var card = document.createElement('div');
+        card.className = 'summary-card';
+        card.innerHTML = '<div class="sc-label">' + m.name + '</div>'
+            + '<div class="sc-value">' + fmtNum(d.ac, m.unit) + '<span class="sc-unit">' + m.unit + '</span></div>'
+            + '<div><span class="sc-ratio ' + ratioClass(d.ratio) + '">已完成 ' + pct + '%</span></div>';
+        el.appendChild(card);
+    });
+})();
+
+// ---- region legend ----
+(function() {
+    var el = document.getElementById('regionLegend');
+    DATA.regions.forEach(function(r, i) {
+        var item = document.createElement('span');
+        item.className = 'legend-item';
+        item.innerHTML = '<span class="legend-dot" style="background:' + DATA.regionColors[i] + '"></span>' + r.name;
+        el.appendChild(item);
+    });
+})();
+
+// ---- charts ----
+(function() {
+    // normalize values so min arc is at least 18% of max arc
+    function normalizeValues(vals) {
+        var maxVal = Math.max.apply(null, vals);
+        if (maxVal === 0) return vals.map(function() { return 1; });
+        var floor = maxVal * 0.18;
+        return vals.map(function(v) { return Math.max(floor, v); });
+    }
+
+    // compute per-label line lengths with cluster stagger
+    function computeLabelLines(displayVals) {
+        var total = displayVals.reduce(function(a, b) { return a + b; }, 0);
+        var n = displayVals.length;
+
+        // mid-angles with original index
+        var mids = [];
+        var cum = 0;
+        for (var i = 0; i < n; i++) {
+            var arc = displayVals[i] / total * 360;
+            mids.push({ idx: i, mid: cum + arc / 2, arc: arc });
+            cum += arc;
+        }
+
+        // sort by angle
+        var sorted = mids.slice().sort(function(a, b) { return a.mid - b.mid; });
+
+        // find clusters: consecutive labels within CLUSTER_GAP degrees
+        var CLUSTER_GAP = 42;
+        var clusters = [];
+        var cur = [sorted[0]];
+        for (var i = 1; i < n; i++) {
+            if (sorted[i].mid - sorted[i - 1].mid < CLUSTER_GAP) {
+                cur.push(sorted[i]);
+            } else {
+                if (cur.length > 1) clusters.push(cur);
+                cur = [sorted[i]];
+            }
+        }
+        // check wrap-around cluster
+        if (clusters.length > 0 && cur.length > 1) {
+            var head = clusters[0];
+            var tail = cur;
+            var wrapGap = tail[tail.length - 1].mid - head[0].mid;
+            if (wrapGap < 0) wrapGap += 360;
+            if (wrapGap < CLUSTER_GAP) {
+                clusters[0] = tail.concat(head);
+            } else {
+                clusters.push(tail);
+            }
+        } else if (cur.length > 1) {
+            clusters.push(cur);
+        }
+
+        // assign stagger tier within each cluster
+        var tier = {};
+        for (var c = 0; c < clusters.length; c++) {
+            for (var k = 0; k < clusters[c].length; k++) {
+                tier[clusters[c][k].idx] = k;
+            }
+        }
+
+        // count left/right
+        var leftCount = 0, rightCount = 0;
+        for (var i = 0; i < n; i++) {
+            if (mids[i].mid > 180) leftCount++;
+            else rightCount++;
+        }
+
+        var lines = [];
+        for (var i = 0; i < n; i++) {
+            var t = tier[i] || 0;
+            var len1 = 34 + t * 6;
+            var len2 = 80 + t * 16;
+            var sideCount = mids[i].mid > 180 ? leftCount : rightCount;
+            var otherCount = mids[i].mid > 180 ? rightCount : leftCount;
+
+            if (sideCount > otherCount + 1) {
+                len1 += 6;
+                len2 += 10;
+            }
+
+            var nearTopBottom = Math.min(
+                Math.abs(mids[i].mid - 0),
+                Math.abs(mids[i].mid - 180),
+                Math.abs(mids[i].mid - 360)
+            );
+            if (nearTopBottom < 25) {
+                len1 += 8;
+                len2 += 10;
+            }
+
+            len1 = Math.min(len1, 52);
+            len2 = Math.min(len2, 130);
+
+            lines.push({ length: len1, length2: len2 });
+        }
+        return lines;
+    }
+
+    function shuffle(arr) {
+        var a = arr.slice();
+        for (var i = a.length - 1; i > 0; i--) {
+            var j = Math.floor(Math.random() * (i + 1));
+            var t = a[i]; a[i] = a[j]; a[j] = t;
+        }
+        return a;
+    }
+
+    function makeChartOption(metric, regions, grand) {
+        var mId = metric.id;
+        var unit = metric.unit;
+        var g = grand[mId];
+        var innerColor = DATA.innerColors[mId];
+
+        // shuffle region order so each chart has different arrangement
+        var indexed = regions.map(function(r, i) { return {region: r, origIdx: i}; });
+        var shuffled = shuffle(indexed);
+
+        var rawVals = shuffled.map(function(item) { return item.region[mId].ac; });
+        var displayVals = normalizeValues(rawVals);
+        var labelLines = computeLabelLines(displayVals);
+
+        var outerData = shuffled.map(function(item, i) {
+            var r = item.region;
+            var origIdx = item.origIdx;
+            var d = r[mId];
+            var ll = labelLines[i];
+            return {
+                name: r.name,
+                value: displayVals[i],
+                rawAc: d.ac,
+                rawFc: d.fc,
+                ratio: d.ratio,
+                unit: unit,
+                itemStyle: { color: DATA.regionColors[origIdx], borderRadius: 5, borderColor: '#fff', borderWidth: 2.5 },
+                labelLine: {
+                    length: ll.length,
+                    length2: ll.length2,
+                    lineStyle: { color: DATA.regionColors[origIdx], width: 1.5 }
+                }
+            };
+        });
+
+        var innerData;
+        if (g.fc > 0) {
+            innerData = [
+                { value: g.ac, name: '已完成', itemStyle: { color: innerColor, borderRadius: 3 } },
+                { value: Math.max(0, g.fc - g.ac), name: '剩余', itemStyle: { color: '#E8E8E8', borderRadius: 3 } }
+            ];
+        } else {
+            innerData = [
+                { value: 1, name: '无数据', itemStyle: { color: '#E8E8E8' } }
+            ];
+        }
+
+        return {
+            color: DATA.regionColors,
+            tooltip: {
+                trigger: 'item',
+                formatter: function(p) {
+                    if (p.seriesIndex === 0) {
+                        var d = p.data;
+                        return d.name + '<br/>已完成 ' + fmtNum(d.rawAc) + ' / 预计 ' + fmtNum(d.rawFc) + ' ' + unit
+                            + '<br/>完成比 ' + (d.ratio * 100).toFixed(0) + '%';
+                    }
+                    return '';
+                }
+            },
+            animation: true,
+            animationDuration: 800,
+            animationEasing: 'cubicOut',
+            series: [
+                {
+                    type: 'pie',
+                    radius: ['38%', '56%'],
+                    center: ['50%', '50%'],
+                    top: '5%',
+                    bottom: '5%',
+                    padAngle: 2,
+                    itemStyle: { borderColor: '#fff', borderWidth: 2.5 },
+                    emphasis: {
+                        focus: 'self',
+                        blurScope: 'coordinateSystem',
+                        scale: true,
+                        scaleSize: 8,
+                        label: { fontSize: 20, fontWeight: 'bold' },
+                        labelLine: { lineStyle: { width: 2.5 } }
+                    },
+                    blur: {
+                        itemStyle: { opacity: 0.2 },
+                        labelLine: { lineStyle: { opacity: 0.15 } }
+                    },
+                    label: {
+                        show: true,
+                        position: 'outside',
+                        overflow: 'truncate',
+                        ellipsis: '...',
+                        formatter: function(p) {
+                            var d = p.data;
+                            return '{name|' + d.name + '}\n{val|已完成' + fmtNum(d.rawAc) + unit + ' ' + (d.ratio * 100).toFixed(0) + '%}';
+                        },
+                        rich: {
+                            name: {
+                                fontSize: 14,
+                                fontWeight: 'bold',
+                                color: '#1a2332',
+                                lineHeight: 22,
+                                padding: [0, 0, 2, 0]
+                            },
+                            val: {
+                                fontSize: 12,
+                                color: '#4a5568',
+                                lineHeight: 18
+                            }
+                        }
+                    },
+                    data: outerData
+                },
+                {
+                    type: 'pie',
+                    radius: ['22%', '34%'],
+                    center: ['50%', '50%'],
+                    silent: true,
+                    padAngle: 2,
+                    label: { show: false },
+                    itemStyle: { borderColor: '#fff', borderWidth: 2 },
+                    data: innerData
+                }
+            ],
+            graphic: [
+                {
+                    type: 'text',
+                    left: 'center',
+                    top: '45%',
+                    z: 100,
+                    style: {
+                        text: fmtNum(g.ac) + '/' + fmtNum(g.fc) + ' ' + unit,
+                        textAlign: 'center',
+                        fill: '#1a2332',
+                        fontSize: 19,
+                        fontWeight: 'bold'
+                    }
+                },
+                {
+                    type: 'text',
+                    left: 'center',
+                    top: '53%',
+                    z: 100,
+                    style: {
+                        text: '已完成 ' + (g.ratio * 100).toFixed(0) + '%',
+                        textAlign: 'center',
+                        fill: g.ratio >= 1 ? '#2563eb' : g.ratio >= 0.5 ? '#3b82f6' : '#60a5fa',
+                        fontSize: 16,
+                        fontWeight: '600'
+                    }
+                }
+            ]
+        };
+    }
+
+    function debounce(fn, delay) {
+        var timer = null;
+        return function() {
+            var ctx = this, args = arguments;
+            clearTimeout(timer);
+            timer = setTimeout(function() { fn.apply(ctx, args); }, delay);
+        };
+    }
+
+    function buildCharts() {
+        var grid = document.getElementById('chartsGrid');
+        var regions = DATA.regions;
+        var grand = DATA.grand;
+
+        DATA.metrics.forEach(function(m) {
+            var card = document.createElement('div');
+            card.className = 'chart-card';
+
+            var titleEl = document.createElement('div');
+            titleEl.className = 'chart-title';
+            titleEl.textContent = m.name;
+            card.appendChild(titleEl);
+
+            var wrap = document.createElement('div');
+            wrap.className = 'chart-wrap';
+            wrap.id = 'chart-' + m.id;
+            card.appendChild(wrap);
+
+            grid.appendChild(card);
+        });
+
+        DATA.metrics.forEach(function(m) {
+            var dom = document.getElementById('chart-' + m.id);
+            if (!dom) return;
+            var chart = echarts.init(dom);
+            chart.setOption(makeChartOption(m, regions, grand));
+            chart.on('mouseover', function(params) {
+                if (params.seriesIndex === 0) {
+                    chart.setOption({
+                        series: [{}, { itemStyle: { opacity: 0.4 } }],
+                        graphic: [{ style: { opacity: 0.4 } }, { style: { opacity: 0.4 } }]
+                    });
+                }
+            });
+            chart.on('mouseout', function(params) {
+                chart.setOption({
+                    series: [{}, { itemStyle: { opacity: 1 } }],
+                    graphic: [{ style: { opacity: 1 } }, { style: { opacity: 1 } }]
+                });
+            });
+            // ResizeObserver with debounce for responsive resize
+            var chartRo = new ResizeObserver(debounce(function(entries) {
+                chart.resize();
+                var w = entries[0].contentRect.width;
+                if (w < 640) {
+                    chart.setOption({
+                        series: [{
+                            label: { rich: { name: { fontSize: 11 }, val: { fontSize: 10 } } }
+                        }, {}]
+                    });
+                } else {
+                    chart.setOption({
+                        series: [{
+                            label: { rich: { name: { fontSize: 14 }, val: { fontSize: 12 } } }
+                        }, {}]
+                    });
+                }
+            }, 200));
+            chartRo.observe(dom);
+        });
+    }
+
+    buildCharts();
+
+    // ---- table view ----
+    window.switchView = function(view) {
+        var btnC = document.getElementById('btnCharts');
+        var btnT = document.getElementById('btnTable');
+        var viewC = document.getElementById('view-charts');
+        var viewT = document.getElementById('view-table');
+        if (view === 'charts') {
+            btnC.classList.add('active'); btnT.classList.remove('active');
+            viewC.classList.remove('hide'); viewT.classList.remove('show');
+            DATA.metrics.forEach(function(m) {
+                var dom = document.getElementById('chart-' + m.id);
+                if (dom) { var c = echarts.getInstanceByDom(dom); if (c) c.resize(); }
+            });
+        } else {
+            btnT.classList.add('active'); btnC.classList.remove('active');
+            viewC.classList.add('hide'); viewT.classList.add('show');
+        }
+    };
+
+    function buildTable() {
+        var ratioCols = { E:1, H:1, K:1, N:1, Q:1, T:1 };
+        var amtCols = { F:1, G:1, L:1, M:1, R:1, S:1 };
+
+        var regionHeaderHtml = '<tr class="row-region-header">'
+            + '<td rowspan="2" style="width:40px">序号</td>'
+            + '<td rowspan="2">模块</td>'
+            + '<td colspan="6">签单情况</td>'
+            + '<td colspan="6">排产情况</td>'
+            + '<td colspan="6">发货情况</td>'
+            + '</tr>'
+            + '<tr class="row-region-header row-region-subheader">'
+            + '<td>预计台数</td><td>已签约</td><td>完成比</td><td>合同额</td><td>签单额</td><td>完成比</td>'
+            + '<td>预计台数</td><td>已排产</td><td>完成比</td><td>合同额</td><td>排产额</td><td>完成比</td>'
+            + '<td>预计台数</td><td>已发货</td><td>完成比</td><td>合同额</td><td>发货额</td><td>完成比</td>'
+            + '</tr>';
+
+        function makeRowHtml(r) {
+            var cls = r.isGrand ? 'row-grand' : r.isSubtotal ? 'row-subtotal' : 'row-normal';
+            var html = '<tr class="' + cls + '">';
+            html += '<td class="col-a">' + (r.a || '') + '</td>';
+            html += '<td class="col-b">' + (r.b || '') + '</td>';
+            'CDEFGHIJKLMNOPQRST'.split('').forEach(function(col) {
+                var v = r.cols[col];
+                var tdCls = '';
+                var display = '';
+                if (v === '' || v === '-') {
+                    display = v === '-' ? '-' : '';
+                } else if (ratioCols[col]) {
+                    var num = Number(v);
+                    if (!isNaN(num)) {
+                        if (num >= 1) tdCls = 'ratio-high';
+                        else if (num >= 0.5) tdCls = 'ratio-mid';
+                        else tdCls = 'ratio-low';
+                        display = num === 0 ? '0' : (num * 100).toFixed(2) + '%';
+                    } else {
+                        display = v;
+                    }
+                } else if (amtCols[col]) {
+                    var num = Number(v);
+                    display = !isNaN(num) ? Math.round(num).toString() : v;
+                } else {
+                    var num = Number(v);
+                    display = !isNaN(num) ? Math.round(num).toString() : v;
+                }
+                html += '<td class="' + tdCls + '">' + display + '</td>';
+            });
+            html += '</tr>';
+            return html;
+        }
+
+        var rows = DATA.tableRows;
+        var bodyHtml = '';
+        var needHeader = true;
+
+        rows.forEach(function(r, idx) {
+            if (needHeader && !r.isGrand) {
+                bodyHtml += regionHeaderHtml;
+                needHeader = false;
+            }
+            bodyHtml += makeRowHtml(r);
+            if (r.isSubtotal) {
+                var nextRow = rows[idx + 1];
+                if (!nextRow || !nextRow.isGrand) {
+                    bodyHtml += '<tr class="row-region-spacer"><td colspan="20" style="height:18px;border:none;background:#f0f2f5;"></td></tr>';
+                }
+                needHeader = true;
+            }
+        });
+
+        document.getElementById('tableBody').innerHTML = bodyHtml;
+    }
+
+    buildTable();
+
+    // ---- ExportManager ----
+    window.ExportManager = (function() {
+        function _base64ToBlob(b64, mimeType) {
+            var byteChars = atob(b64);
+            var byteNums = new Array(byteChars.length);
+            for (var i = 0; i < byteChars.length; i++) {
+                byteNums[i] = byteChars.charCodeAt(i);
+            }
+            var byteArr = new Uint8Array(byteNums);
+            return new Blob([byteArr], { type: mimeType });
+        }
+
+        function _downloadBlob(blob, filename) {
+            var url = URL.createObjectURL(blob);
+            var a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+        }
+
+        return {
+            downloadOriginal: function() {
+                if (!DATA.excelB64) {
+                    alert('原始Excel文件数据不可用');
+                    return;
+                }
+                var blob = _base64ToBlob(DATA.excelB64, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+                _downloadBlob(blob, DATA.excelFilename || 'export.xlsx');
+            }
+        };
+    })();
+})();
+</script>
+</body>
+</html>

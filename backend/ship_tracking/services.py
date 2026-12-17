@@ -17,6 +17,7 @@ from ship_tracking.excel_reader import (
     canonical_ladder, natural_ladder_key, normalize_text, parse_excel_date, parse_ladder_batch,
 )
 from ship_tracking.regions import build_region_map
+from dashboards.contract_completion import master_data as md
 
 PERMISSION = 'ship_tracking'
 VIEW_PERMISSION = 'ship_tracking_view'
@@ -40,6 +41,7 @@ STATUS_LABELS = {
 FLAG_LABELS = {
     'duplicate_source': '源表重复行',
     'module_mapped': '模块归属已修正',
+    'module_unresolved': '模块不在当前主数据',
     'invalid_expected_date': '源表业务预计时间不是有效日期',
     'used_whole_ship_date': '参考整梯发货日期（旧口径）',
     'expected_from_seven_day': '7日前发货作为预计日期',
@@ -200,10 +202,22 @@ def scoped_modules(user):
     if not user:
         return []
     rows = UserScope.query.filter_by(user_id=user.id).order_by(UserScope.module_name).all()
-    return [row.module_name for row in rows if row.module_name]
+    raw = [row.module_name for row in rows if row.module_name]
+    if not md.has_module_master():
+        return raw
+    active = []
+    for name in raw:
+        resolved = md.resolve_active_module_name(name)
+        if resolved and resolved not in active:
+            active.append(resolved)
+    return active
 
 
 def all_modules():
+    if md.has_module_master():
+        active = md.get_active_module_names()
+        if active:
+            return active
     values = set()
     for (name,) in db.session.query(TrackingItem.module_name).distinct().all():
         if name:
@@ -281,6 +295,7 @@ def build_context(user):
         'can_withdraw_weekly': can_withdraw_weekly(user),
         'my_modules': modules,
         'modules': all_modules() if full_view else modules,
+        'regions': md.get_region_order(),
         'months': month_options(),
         'default_month': default_month(),
         'today': iso(today()),
@@ -305,6 +320,8 @@ def _require_owned_module(user, requested):
     if not modules:
         raise ValueError('当前账号没有模块填报归属')
     requested = normalize_text(requested)
+    if requested:
+        requested = md.resolve_active_module_name(requested) or requested
     if not requested:
         if len(modules) == 1:
             return modules[0]
@@ -517,6 +534,8 @@ def _resolve_weekly_modules(user, module_name=None):
     if not modules:
         raise ValueError('当前账号没有模块填报归属')
     requested = normalize_text(module_name)
+    if requested:
+        requested = md.resolve_active_module_name(requested) or requested
     if requested and requested not in modules:
         raise ValueError('无权限操作该模块')
     return [requested] if requested else modules
@@ -537,7 +556,7 @@ def add_weekly_ladder(user, payload):
         raise ValueError('请输入完整梯号')
 
     from dashboards.contract_completion.models import LedgerContract
-    from monthly_forecast.services import GAIZAO_MODULE, load_module_map
+    from monthly_forecast.services import load_module_map
 
     contract = LedgerContract.query.filter(
         LedgerContract.source == 'ledger',
@@ -552,12 +571,27 @@ def add_weekly_ladder(user, payload):
         raise ValueError('该梯号台账已作废，不能加入发货明细')
 
     module_map = load_module_map()
-    owner = normalize_text(
-        module_map.get(contract.country or '')
-        or contract.mapped_module
-        or contract.personal_module
-        or (GAIZAO_MODULE if contract.product_type and GAIZAO_MODULE in str(contract.product_type) else '')
-    )
+    raw_candidates = [
+        module_map.get(contract.country or ''),
+        contract.mapped_module,
+        contract.personal_module,
+        md.get_renovation_module() if contract.product_type and '改造' in str(contract.product_type) else '',
+    ]
+    owner = ''
+    for raw_value in raw_candidates:
+        candidate = normalize_text(raw_value)
+        if not candidate:
+            continue
+        resolved = md.resolve_active_module_name(candidate)
+        if resolved:
+            owner = resolved
+            break
+    if not owner:
+        for raw_value in raw_candidates:
+            candidate = normalize_text(raw_value)
+            if candidate:
+                owner = candidate
+                break
     if not owner:
         raise ValueError('台账未解析出模块，无法判断填报范围')
     if owner not in modules:
@@ -1697,6 +1731,7 @@ def query_tracking(user, filters=None):
         'page_size': len(page_items),
         'summary': summary,
         'modules': all_modules(),
+        'regions': md.get_region_order(),
         'months': month_options(),
         'status_options': STATUS_LABELS,
     }

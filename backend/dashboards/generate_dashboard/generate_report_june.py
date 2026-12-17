@@ -40,13 +40,11 @@ from generate_report import (
 BUDGET_JSON = "预算预测_2026-07.json"
 BUDGET_KW = ["预算", "国际市场"]
 
-# 大区排列顺序 / 大区→模块 / 商贸模块清单：与「合同完成情况」共用一份常量
+# 动态主数据（大区、模块、商贸/配件/改造分类）
 _BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
-from dashboards.contract_completion.constants import (  # noqa: E402
-    REGION_ORDER, MODULE_REGION, TRADE_MODULES_ORDER,
-)
+from dashboards.contract_completion import master_data as md  # noqa: E402
 
 # 合计行颜色
 SUBTOTAL_FILL = PatternFill(start_color="D6E4F0", end_color="D6E4F0", fill_type="solid")  # 大区合计=浅蓝
@@ -55,9 +53,28 @@ GRAND_FILL = PatternFill(start_color="B4C6E7", end_color="B4C6E7", fill_type="so
 
 def _is_trade_module(mod_name):
     """商贸/配件/改造：只有金额，台数留空；这些模块现在并入各自大区"""
-    if mod_name in TRADE_MODULES_ORDER:
+    if md.is_trade_like_module(mod_name):
         return True
-    return any(kw in mod_name for kw in TRADE_PARTS_KW)
+    return any(kw in (mod_name or '') for kw in TRADE_PARTS_KW)
+
+
+_FORECAST_FIELDS = (
+    "sign_units", "sign_amount", "prod_units", "prod_amount",
+    "ship_units", "ship_amount",
+)
+
+
+def _normalize_forecast_name(raw):
+    text = str(raw or '').strip()
+    if not text:
+        return ''
+    return md.resolve_active_module_name(text) or text
+
+
+def _accumulate_forecast(target, mod_name, values):
+    entry = target.setdefault(mod_name, {field: 0.0 for field in _FORECAST_FIELDS})
+    for field in _FORECAST_FIELDS:
+        entry[field] = entry.get(field, 0.0) + safe_float(values.get(field))
 
 
 def _ratio_formula(fc_col, ac_col, row_num):
@@ -141,8 +158,12 @@ def fill_template_dynamic(template_path, forecast, stats, region_modules,
     grand_totals = {}  # 全国贸合计：累计各大区合计
 
     all_filled_modules = set()  # 追踪已输出的模块，用于日志
+    region_order = list(md.get_region_order())
+    for region in region_modules:
+        if region not in region_order:
+            region_order.append(region)
 
-    for region in REGION_ORDER:
+    for region in region_order:
         modules = region_modules.get(region, [])
         if not modules:
             print(f"  [跳过] 大区 [{region}] 无模块数据")
@@ -317,7 +338,7 @@ def fill_template_dynamic(template_path, forecast, stats, region_modules,
     wb.save(output_path)
     wb.close()
     normal_count = sum(
-        len(region_modules.get(r, [])) for r in REGION_ORDER
+        len(region_modules.get(r, [])) for r in region_order
     )
     print(f"[填充] 模块: {normal_count}, 子合计: {len(subtotal_rows)}")
 
@@ -390,14 +411,15 @@ def extract_budget_to_json(budget_path, output_path):
             skipped += 1
             continue
 
-        forecast[mod_name] = {
+        mod_name = _normalize_forecast_name(mod_name)
+        _accumulate_forecast(forecast, mod_name, {
             "sign_units":  safe_float(ws.cell(row=r, column=7).value),
             "sign_amount": safe_float(ws.cell(row=r, column=14).value),
             "prod_units":  safe_float(ws.cell(row=r, column=21).value),
             "prod_amount": safe_float(ws.cell(row=r, column=28).value),
             "ship_units":  safe_float(ws.cell(row=r, column=35).value),
             "ship_amount": safe_float(ws.cell(row=r, column=42).value),
-        }
+        })
 
     with open(output_path, "w", encoding="utf-8") as f:
         json.dump(forecast, f, ensure_ascii=False, indent=2)
@@ -430,7 +452,11 @@ def build_budget_forecast(json_path):
     with open(json_path, "r", encoding="utf-8") as f:
         data = json.load(f)
 
-    forecast = {mod_name: dict(vals) for mod_name, vals in data.items()}
+    forecast = {}
+    for mod_name, vals in data.items():
+        normalized = _normalize_forecast_name(mod_name)
+        if normalized:
+            _accumulate_forecast(forecast, normalized, vals or {})
     print(f"[预算预测] 加载 {len(forecast)} 个模块 ← {os.path.basename(json_path)}")
     return forecast
 

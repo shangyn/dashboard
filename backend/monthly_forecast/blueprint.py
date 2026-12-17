@@ -13,6 +13,7 @@ from decorators import permission_required
 from monthly_forecast import PERMISSION
 from monthly_forecast import services as svc
 from monthly_forecast.handlers import import_scope
+from dashboards.contract_completion import master_data as md
 
 mf_bp = Blueprint('monthly_forecast', __name__)
 
@@ -40,10 +41,30 @@ def _is_management(user):
 
 def _visible_modules(user):
     """返回 (可见模块列表, 是否受限于模块归属)"""
-    scoped = svc.scope_modules(user.id)
-    if scoped:
-        return scoped, True
+    raw_scoped = svc.scope_modules(user.id)
+    if raw_scoped:
+        return _active_scope_modules(raw_scoped), True
     return svc.all_modules(), False
+
+
+def _scope_module_active(module_name):
+    if not module_name:
+        return False
+    if not md.has_module_master():
+        return True
+    return bool(md.resolve_active_module_name(module_name))
+
+
+def _active_scope_modules(raw_scoped):
+    """展示/填报只取活跃模块；历史 scope 行保留在数据库中。"""
+    if not md.has_module_master():
+        return list(raw_scoped)
+    result = []
+    for name in raw_scoped:
+        resolved = md.resolve_active_module_name(name)
+        if resolved and resolved not in result:
+            result.append(resolved)
+    return result
 
 
 def _resolve_month():
@@ -53,17 +74,25 @@ def _resolve_month():
 
 def _resolve_target_module(user, requested):
     """确定要读写的模块；返回 (module_name, error_response)"""
-    scoped = svc.scope_modules(user.id)
-    if not scoped:
+    raw_scoped = svc.scope_modules(user.id)
+    if not raw_scoped:
         return None, _fail('当前账号没有模块填报归属，仅可查看汇总', 403)
+    active_scoped = _active_scope_modules(raw_scoped)
     requested = (requested or '').strip()
     if not requested:
-        if len(scoped) == 1:
-            return scoped[0], None
+        if len(active_scoped) == 1:
+            return active_scoped[0], None
+        if not active_scoped:
+            return None, _fail('所属模块已停用或删除，暂不可填报', 403)
         return None, _fail('请指定模块', 400)
-    if requested not in scoped:
-        return None, _fail('无权限操作该模块', 403)
-    return requested, None
+    resolved_requested = md.resolve_active_module_name(requested) or requested
+    if resolved_requested in active_scoped:
+        return resolved_requested, None
+    if requested in raw_scoped or resolved_requested in raw_scoped:
+        return None, _fail(f'模块「{requested}」已停用或删除，暂不可填报', 403)
+    if md.has_module_master() and not md.resolve_active_module_name(requested):
+        return None, _fail(f'模块「{requested}」已停用或删除，暂不可填报', 403)
+    return None, _fail('无权限操作该模块', 403)
 
 
 def _payload():
@@ -78,15 +107,16 @@ def _payload():
 def api_context():
     """页面初始化：模式（填报 / 只读汇总）、可选月份、模块列表、导出能力"""
     user = get_current_user()
-    scoped = svc.scope_modules(user.id)
+    raw_scoped = svc.scope_modules(user.id)
+    scoped = _active_scope_modules(raw_scoped)
     try:
         return _ok({
             'months': svc.month_options(),
             'default_month': svc.default_month(),
-            'scoped': bool(scoped),
+            'scoped': bool(raw_scoped),
             'my_modules': scoped,
-            'all_modules': [] if scoped else svc.all_modules(),
-            'can_export_shipping': not scoped,
+            'all_modules': [] if raw_scoped else svc.all_modules(),
+            'can_export_shipping': not raw_scoped,
             'can_import_scope': _is_management(user),
         })
     except Exception as exc:
@@ -303,6 +333,7 @@ def api_get_scope():
             item['username'] = owner.username if owner else ''
             item['real_name'] = owner.real_name if owner else ''
             item['user_status'] = _user_status(owner)
+            item['module_active'] = _scope_module_active(row.module_name)
             data.append(item)
         return _ok(data)
     except Exception as exc:

@@ -5,6 +5,7 @@ from difflib import SequenceMatcher
 from functools import lru_cache
 
 from ship_tracking.excel_reader import normalize_text
+from dashboards.contract_completion import master_data as md
 
 
 STATUS_ALL = 'all'
@@ -45,6 +46,34 @@ def _add_alias(values, value):
         values.add(alias)
 
 
+def _record_field(record, field):
+    if isinstance(record, dict):
+        return record.get(field) or ''
+    return getattr(record, field, '') or ''
+
+
+def _alias_records():
+    try:
+        return md.get_alias_records() or []
+    except Exception:
+        return []
+
+
+def _is_deleted_module(query):
+    normalized = normalize_module(query)
+    if not normalized:
+        return False
+    for name in md.get_active_module_names():
+        if normalize_module(name) == normalized:
+            return False
+    for record in _alias_records():
+        if _record_field(record, 'alias_type') != 'deleted':
+            continue
+        if normalize_module(_record_field(record, 'alias_name')) == normalized:
+            return True
+    return False
+
+
 @lru_cache(maxsize=512)
 def module_aliases(module_name):
     """Return common aliases for one module, longest match first."""
@@ -65,6 +94,23 @@ def module_aliases(module_name):
         part = _PAREN_RE.sub('', part)
         _add_alias(values, part)
         _add_alias(values, _NUMBER_SUFFIX_RE.sub('', part))
+
+    active_names = md.get_active_module_names()
+    active_by_norm = {normalize_module(name): name for name in active_names}
+    for record in _alias_records():
+        if _record_field(record, 'alias_type') not in ('rename', 'legacy'):
+            continue
+        alias_name = _record_field(record, 'alias_name')
+        target_name = _record_field(record, 'target_name')
+        if not alias_name or not target_name:
+            continue
+        resolved_target = md.resolve_active_module_name(target_name) or target_name
+        if resolved_target != module_name:
+            continue
+        alias_norm = normalize_module(alias_name)
+        if alias_norm in active_by_norm and active_by_norm[alias_norm] != module_name:
+            continue
+        _add_alias(values, alias_name)
 
     return tuple(sorted(values, key=lambda item: (-len(item), item)))
 
@@ -103,6 +149,18 @@ def _match(query, modules):
     if not normalized:
         return {'status': STATUS_EMPTY, 'modules': [], 'query': query}
 
+    resolved_active = md.resolve_active_module_name(query)
+    if resolved_active:
+        if resolved_active in modules:
+            return {'status': STATUS_SINGLE, 'modules': [resolved_active], 'query': query}
+        return {
+            'status': STATUS_NOT_FOUND,
+            'modules': [],
+            'query': query,
+            'resolved_module': resolved_active,
+            'suggestions': [],
+        }
+
     for module in modules:
         if normalize_module(module) == normalized:
             return {'status': STATUS_SINGLE, 'modules': [module], 'query': query}
@@ -113,6 +171,16 @@ def _match(query, modules):
         matched = _ordered_unique(exact, modules)
         status = STATUS_SINGLE if len(matched) == 1 else STATUS_MULTIPLE
         return {'status': status, 'modules': matched, 'query': query}
+
+    if _is_deleted_module(normalized):
+        return {
+            'status': STATUS_NOT_FOUND,
+            'modules': [],
+            'query': query,
+            'deactivated': True,
+            'message': '模块“%s”已停用或删除，无法查询。' % query,
+            'suggestions': _suggestions(normalized, modules),
+        }
 
     contained = []
     for alias, matched_modules in index.items():
@@ -186,6 +254,14 @@ def resolve_modules(scope, requested, all_module_names=None):
     for value in values:
         result = _match(value, allowed)
         if result['status'] == STATUS_NOT_FOUND:
+            if result.get('resolved_module'):
+                return {
+                    'status': STATUS_FORBIDDEN,
+                    'modules': [],
+                    'query': value,
+                    'message': '“%s”不在当前账号的模块权限范围内。' % value,
+                    'suggestions': [],
+                }
             outside = None
             if all_module_names:
                 outside = _match(value, list(all_module_names))
@@ -197,11 +273,14 @@ def resolve_modules(scope, requested, all_module_names=None):
                     'message': '“%s”不在当前账号的模块权限范围内。' % value,
                     'suggestions': [],
                 }
+            message = result.get('message') or (
+                '没有识别到模块“%s”。请说明具体模块名称或简称。' % value
+            )
             return {
                 'status': STATUS_NOT_FOUND,
                 'modules': [],
                 'query': value,
-                'message': '没有识别到模块“%s”。请说明具体模块名称或简称。' % value,
+                'message': message,
                 'suggestions': result.get('suggestions') or [],
             }
         if result['status'] == STATUS_EMPTY:

@@ -21,6 +21,8 @@
 import os
 import re
 
+from dashboards.contract_completion import master_data as md
+
 # 业务员表所在的既有上传目录（只读）
 MAPPING_DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -36,7 +38,7 @@ MAPPING_PREFIX = '国家-市场-业务员'
 GAZAO_MODULE = '改造'
 
 # 表头里这些列不是人名（子串匹配）
-_SKIP_HEADER_PARTS = ('大区', '国家', '组织', '岗位', '序号', '备注')
+_SKIP_HEADER_PARTS = ('大区', '国家', '组织', '岗位', '序号', '备注', '负责人')
 
 # 表头「恰好」等于这些的列也不是人名（模块列本身单独处理）
 _SKIP_HEADER_EXACT = ('模块', 'module')
@@ -111,13 +113,20 @@ class ModuleResolver:
 
     def __init__(self, module_names):
         self._keys = {}
+        self._names = set()
         for name in module_names:
             if name:
+                self._names.add(name)
                 self._keys.setdefault(_base(name), name)
 
     def resolve(self, raw):
         '''返回可能对应的正式模块名集合（空集 = 未解析）'''
         base = _base(raw)
+        if not base:
+            return set()
+        dynamic = md.resolve_active_module_name(raw)
+        if dynamic and (not self._names or dynamic in self._names):
+            return {dynamic}
         for alias, target in _ALIAS_TABLE:
             if base == alias:
                 canonical = self._keys.get(_base(target))
@@ -156,12 +165,19 @@ def clean_person(raw):
 
 def canonical_modules():
     '''系统正式模块名：国家映射表 + 商贸模块 + 改造 + 常量模块表（含暂无国家绑定的模块）'''
+    if md.has_module_master():
+        active = md.get_active_module_names()
+        if active:
+            return set(active)
     from dashboards.contract_completion.models import CountryMapping, TradeModuleData
     from dashboards.contract_completion.constants import MODULE_REGION
 
     names = {item.module_name for item in CountryMapping.query.all() if item.module_name}
     names.update(item.module_name for item in TradeModuleData.query.all() if item.module_name)
     names.update(MODULE_REGION)
+    renovation = md.get_renovation_module()
+    if renovation:
+        names.add(renovation)
     names.add(GAZAO_MODULE)
     return names
 
@@ -242,6 +258,8 @@ def extract_person_modules(path, resolver=None):
     unresolved = set()
 
     for sheet_name, rows in _load_sheet_rows(path).items():
+        if '人事表' in sheet_name:
+            continue
         is_authoritative = sheet_name in AUTHORITATIVE_SHEET_ALIASES
         target = authoritative if is_authoritative else fallback
         header_index = _header_index(rows)
@@ -302,8 +320,27 @@ def extract_person_modules(path, resolver=None):
 
 
 def load_person_modules(path=None):
-    '''读取业务员表；表缺失时抛 FileNotFoundError'''
+    '''读取业务员表；主数据已初始化时优先以数据库模块主数据为准'''
+    explicit_path = path
     path = path or latest_mapping_file()
+    if not explicit_path and md.has_module_master():
+        active_modules = md.get_active_modules()
+        if active_modules:
+            person2modules = {}
+            for item in active_modules:
+                module = item.get('module_name') or ''
+                if not module:
+                    continue
+                for field in ('owner', 'assistant', 'assistant2'):
+                    for person in md.clean_person_names(item.get(field) or ''):
+                        person2modules.setdefault(person, set()).add(module)
+            resolver = ModuleResolver(md.get_active_module_names())
+            return {
+                'path': path or '数据库模块主数据',
+                'person2modules': person2modules,
+                'unresolved': set(),
+                'resolver': resolver,
+            }
     if not path:
         raise FileNotFoundError(
             '未找到「国家-市场-业务员」表，请先在「合同完成情况」模块上传该表'

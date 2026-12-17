@@ -24,6 +24,8 @@ _BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(_
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
+from dashboards.contract_completion import master_data as md  # noqa: E402
+
 # ============================================================
 # 配置 (可按需修改)
 # ============================================================
@@ -108,19 +110,36 @@ def safe_float(v):
         return 0.0
 
 
+def _is_trade_module(mod_name):
+    name = str(mod_name or '').strip()
+    return md.is_trade_like_module(name) or ('重锅' in name)
+
+
+def _resolve_module_name(raw):
+    text = str(raw or '').strip()
+    if not text:
+        return ''
+    return md.resolve_active_module_name(text) or text
+
+
+def _add_forecast(forecast, mod_name, values):
+    entry = forecast.setdefault(mod_name, {
+        "sign_units": 0.0, "sign_amount": 0.0,
+        "prod_units": 0.0, "prod_amount": 0.0,
+        "ship_units": 0.0, "ship_amount": 0.0,
+    })
+    for field, value in values.items():
+        entry[field] = entry.get(field, 0.0) + safe_float(value)
+
+
 # ============================================================
 # 数据处理
 # ============================================================
 def build_mapping(wb):
     """从映射文件读取 国家→模块→大区
 
-    大区名经 REGION_DISPLAY 归一（源表写法 陈/刘 → 展示名 大区1/大区2）；
-    模块清单以常量 MODULE_REGION 为准（含暂无国家绑定的模块），映射表只做兜底补充。
+    大区和模块名均按当前动态主数据归一；主数据启用后，已删除/未知模块不会进入报表布局。
     """
-    from dashboards.contract_completion.constants import (
-        REGION_DISPLAY, REGION_ORDER, MODULE_REGION, TRADE_MODULES_ORDER,
-    )
-
     ws = wb[MAPPING_SHEET]
     print(f"[映射] Sheet: {MAPPING_SHEET}")
 
@@ -135,12 +154,14 @@ def build_mapping(wb):
     country_to_module = {}
     country_to_region = {}
     mapping_modules = {}  # {大区: [模块]} 来自映射表，用于兜底
+    skipped_modules = set()
+    has_master = md.has_module_master()
 
     for row in ws.iter_rows(min_row=2, max_row=ws.max_row, values_only=True):
         country = str(row[cols["country"] - 1]).strip() if row[cols["country"] - 1] else ""
         module = str(row[cols["module"] - 1]).strip() if row[cols["module"] - 1] else ""
         region = str(row[cols["region"] - 1]).strip() if row[cols["region"] - 1] else ""
-        region = REGION_DISPLAY.get(region, region)  # 陈/刘 → 大区1/大区2
+        region = md.normalize_region(region)
 
         if not country or not module or not region:
             continue
@@ -149,23 +170,69 @@ def build_mapping(wb):
         if module in ("#N/A", "0", "None", ""):
             continue
 
+        resolved_module = md.resolve_active_module_name(module)
+        if has_master and not resolved_module:
+            skipped_modules.add(module)
+            continue
+        module = resolved_module or module
+
         country_to_module[country] = module
         country_to_region[country] = region
         mapping_modules.setdefault(region, [])
         if module not in mapping_modules[region]:
             mapping_modules[region].append(module)
 
-    # 常量表为准：普通模块在前、商贸/配件/改造在后；映射表兜底补充常量未覆盖的模块
-    trade_order = list(TRADE_MODULES_ORDER)
-    region_modules = OrderedDict()
-    for region in REGION_ORDER:
-        normal = [m for m, r in MODULE_REGION.items() if r == region and m not in trade_order]
-        trade = sorted((m for m, r in MODULE_REGION.items() if r == region and m in trade_order),
-                       key=lambda m: trade_order.index(m))
-        extra = [m for m in mapping_modules.get(region, []) if m not in MODULE_REGION]
-        if normal or trade or extra:
-            region_modules[region] = normal + trade + extra
+    # 主数据为准：按大区顺序输出活跃模块，商贸/配件/改造排在各自大区末尾
+    region_order = list(md.get_region_order())
+    active_modules = md.get_active_modules()
+    trade_order = list(md.get_trade_modules_order())
+    trade_index = {name: index for index, name in enumerate(trade_order)}
+    by_region_normal = OrderedDict((region, []) for region in region_order)
+    by_region_trade = OrderedDict((region, []) for region in region_order)
 
+    def ensure_region(region):
+        if region not in by_region_normal:
+            by_region_normal[region] = []
+            by_region_trade[region] = []
+        return region
+
+    for item in active_modules:
+        module = item.get('module_name') or ''
+        if not module:
+            continue
+        region = md.normalize_region(
+            item.get('region') or md.get_module_region(module)
+        ) or '未分类'
+        region = ensure_region(region)
+        bucket = by_region_trade if (module in trade_index or _is_trade_module(module)) else by_region_normal
+        if module not in bucket[region]:
+            bucket[region].append(module)
+
+    if not has_master:
+        covered = {m for mods in by_region_normal.values() for m in mods}
+        covered.update(m for mods in by_region_trade.values() for m in mods)
+        for region, modules in mapping_modules.items():
+            region = ensure_region(region)
+            for module in modules:
+                if module in covered:
+                    continue
+                bucket = by_region_trade if _is_trade_module(module) else by_region_normal
+                bucket[region].append(module)
+                covered.add(module)
+
+    region_modules = OrderedDict()
+    for region in by_region_normal:
+        normal = by_region_normal.get(region, [])
+        trade = sorted(
+            by_region_trade.get(region, []),
+            key=lambda m: (trade_index.get(m, 999), m),
+        )
+        modules = normal + trade
+        if modules:
+            region_modules[region] = modules
+
+    if skipped_modules:
+        print(f"[映射] 已忽略不在当前模块主数据的模块: {', '.join(sorted(skipped_modules))}")
     print(f"[映射] 有效国家: {len(country_to_module)}, 大区: {len(region_modules)}")
     return country_to_module, country_to_region, region_modules
 
@@ -197,22 +264,22 @@ def build_forecast_data(wb, target_month):
         mod_val = row[cols["module"] - 1] if "module" in cols else None
         if not mod_val or "合计" in str(mod_val):
             continue
-        mod_name = str(mod_val).strip()
+        mod_name = _resolve_module_name(str(mod_val).strip())
 
         sc = cols.get("sign_fc", 0)
         pc = cols.get("prod_fc", 0)
         shc = cols.get("ship_fc", 0)
 
-        forecast[mod_name] = {
+        _add_forecast(forecast, mod_name, {
             "sign_units": safe_float(row[sc - 1]) if sc else 0,
             "sign_amount": safe_float(row[sc + 4]) if sc and len(row) > sc + 4 else 0,
             "prod_units": safe_float(row[pc - 1]) if pc else 0,
             "prod_amount": safe_float(row[pc + 4]) if pc and len(row) > pc + 4 else 0,
             "ship_units": safe_float(row[shc - 1]) if shc else 0,
             "ship_amount": safe_float(row[shc + 4]) if shc and len(row) > shc + 4 else 0,
-        }
+        })
 
-        if any(kw in mod_name for kw in TRADE_PARTS_KW):
+        if _is_trade_module(mod_name):
             in_trade = True
         if in_trade:
             trade_parts.append(mod_name)
@@ -263,14 +330,16 @@ def process_ledger(wb, country_to_module, target_month):
         prod_date = str(row[cols["prod_date"] - 1]).strip() if row[cols["prod_date"] - 1] else ""
         ship_date = str(row[cols["ship_date"] - 1]).strip() if row[cols["ship_date"] - 1] else ""
 
-        # M列含"改造" → 强制归属"改造"模块
-        if "改造" in et:
-            module = "改造"
+        # 产品型号含“改造” → 归属当前活跃改造模块
+        renovation = md.get_renovation_module()
+        if renovation and "改造" in et:
+            module = renovation
         else:
             module = country_to_module.get(country)
             if not module:
                 unmatched.add(country)
                 continue
+        module = _resolve_module_name(module)
 
         if sign_date.startswith(target_month):
             stats[module]["sign_units"] += units
@@ -289,133 +358,51 @@ def process_ledger(wb, country_to_module, target_month):
 # ============================================================
 # 模板填充
 # ============================================================
+def _build_region_modules():
+    """按当前动态主数据构建 {大区: [模块]}，商贸/配件/改造排在各自大区末尾。"""
+    region_order = list(md.get_region_order())
+    trade_order = list(md.get_trade_modules_order())
+    trade_index = {name: index for index, name in enumerate(trade_order)}
+    normal = OrderedDict((region, []) for region in region_order)
+    trade = OrderedDict((region, []) for region in region_order)
+
+    for item in md.get_active_modules():
+        module = item.get('module_name') or ''
+        if not module:
+            continue
+        region = md.normalize_region(
+            item.get('region') or md.get_module_region(module)
+        ) or '未分类'
+        if region not in normal:
+            normal[region] = []
+            trade[region] = []
+        bucket = trade if (module in trade_index or _is_trade_module(module)) else normal
+        if module not in bucket[region]:
+            bucket[region].append(module)
+
+    result = OrderedDict()
+    for region in normal:
+        modules = normal.get(region, []) + sorted(
+            trade.get(region, []),
+            key=lambda name: (trade_index.get(name, 999), name),
+        )
+        if modules:
+            result[region] = modules
+    return result
+
+
 def fill_template(template_path, forecast, stats, target_month, output_path):
-    """填充模板并保存"""
-    wb = openpyxl.load_workbook(template_path)
-    ws = wb.active
+    """按动态主数据重建模块行并填充模板。"""
+    from generate_report_june import fill_template_dynamic
 
-    month_num = int(target_month.split("-")[1])
-    chinese = ["", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一", "十二"]
-    month_cn = chinese[month_num]
-
-    # 1. 检测模板原始月份并替换
-    title_text = str(ws.cell(row=1, column=1).value or "")
-    tm = re.search(r"(\d+)月", title_text)
-    template_month = int(tm.group(1)) if tm else month_num
-
-    if template_month != month_num:
-        for rn in [1, 3, 4]:
-            for c in range(1, 21):
-                cell = ws.cell(row=rn, column=c)
-                if cell.value and isinstance(cell.value, str):
-                    cell.value = cell.value.replace(f"{template_month}月", f"{month_num}月")
-
-    # 2. 更新日期
-    ws.cell(row=2, column=1).value = f"报表日期：{datetime.date.today()}"
-
-    # 3. 完成比公式模板
-    def ratio_f(fc, ac, r):
-        return f"=IF({fc}{r}=0,IF({ac}{r}=0,0,1),{ac}{r}/{fc}{r})"
-
-    # 4. 逐行填充
-    subtotal_rows = []
-    grand_row = None
-    filled = 0
-    trade_filled = 0
-
-    for row_num in range(5, ws.max_row + 1):
-        a_val = str(ws.cell(row=row_num, column=1).value or "").strip()
-        b_val = str(ws.cell(row=row_num, column=2).value or "").strip()
-
-        # 空行跳过
-        if not a_val and not b_val:
-            continue
-
-        # 全国贸合计 → 记录位置
-        if "全国贸" in a_val:
-            grand_row = row_num
-            continue
-
-        # 子合计行 → 记录位置，保留公式
-        if "合计" in a_val:
-            subtotal_rows.append(row_num)
-            continue
-
-        # 判断商贸配件
-        is_trade = any(kw in b_val for kw in TRADE_PARTS_KW)
-        mod_name = b_val
-        fc = forecast.get(mod_name, {})
-        st = stats.get(mod_name, {})
-
-        if is_trade:
-            # 商贸配件列规则
-            for col_letter, rule in _trade_col_rules().items():
-                col_idx = column_index_from_string(col_letter)
-                cell = ws.cell(row=row_num, column=col_idx)
-                if rule == "dash":
-                    cell.value = "-"
-                    cell.number_format = "@"
-                elif rule == "zero":
-                    if mod_name == "改造":
-                        field = _col_to_field(col_letter)
-                        cell.value = st.get(field, 0) if field else 0
-                    else:
-                        cell.value = 0
-                elif rule == "import":
-                    field = _col_to_field(col_letter)
-                    cell.value = fc.get(field, 0) if field else 0
-                elif rule == "formula":
-                    fc_col, ac_col = _ratio_pair(col_letter)
-                    cell.value = ratio_f(fc_col, ac_col, row_num)
-                    cell.number_format = FMT_RATIO
-            trade_filled += 1
-        else:
-            # 普通模块：按列填充
-            for col_letter, (col_type, group) in _normal_col_rules().items():
-                col_idx = column_index_from_string(col_letter)
-                cell = ws.cell(row=row_num, column=col_idx)
-
-                if col_type == "forecast":
-                    field = f"{group}_{'amount' if col_letter in _AMOUNT_COLS else 'units'}"
-                    cell.value = fc.get(field, 0)
-                elif col_type == "actual":
-                    field = f"{group}_{'amount' if col_letter in _AMOUNT_COLS else 'units'}"
-                    cell.value = st.get(field, 0)
-                elif col_type == "ratio":
-                    fc_col, ac_col = _ratio_pair(col_letter)
-                    cell.value = ratio_f(fc_col, ac_col, row_num)
-                    cell.number_format = FMT_RATIO
-            filled += 1
-
-    # 5. 重写全国贸合计公式
-    if grand_row and subtotal_rows:
-        # 合并A+B列
-        try:
-            ws.unmerge_cells(start_row=grand_row, start_column=1, end_row=grand_row, end_column=2)
-        except Exception:
-            pass
-        ws.merge_cells(start_row=grand_row, start_column=1, end_row=grand_row, end_column=2)
-        ws.cell(row=grand_row, column=1).value = "全国贸合计"
-
-        CL = get_column_letter
-        for ratio_col in ["E", "H", "K", "N", "Q", "T"]:
-            fc_col, ac_col = _ratio_pair(ratio_col)
-            ratio_idx = column_index_from_string(ratio_col)
-            fc_idx = column_index_from_string(fc_col)
-            ac_idx = column_index_from_string(ac_col)
-
-            for vc_idx in (fc_idx, ac_idx):
-                parts = [f"{CL(vc_idx)}{sr}" for sr in subtotal_rows]
-                cell = ws.cell(row=grand_row, column=vc_idx)
-                cell.value = "=" + "+".join(parts)
-
-            cell = ws.cell(row=grand_row, column=ratio_idx)
-            cell.value = ratio_f(fc_col, ac_col, grand_row)
-            cell.number_format = FMT_RATIO
-
-    wb.save(output_path)
-    wb.close()
-    print(f"[填充] 普通模块: {filled}, 商贸配件: {trade_filled}, 子合计: {len(subtotal_rows)}")
+    fill_template_dynamic(
+        template_path,
+        forecast,
+        stats,
+        _build_region_modules(),
+        target_month,
+        output_path,
+    )
 
 
 # ---- 列映射辅助 ----

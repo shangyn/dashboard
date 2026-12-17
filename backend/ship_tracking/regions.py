@@ -1,17 +1,17 @@
 # -*- coding: utf-8 -*-
-"""按「国家-业务员表」实时计算大区1/大区2。
+"""按「国家-业务员表」和动态主数据实时计算大区。
 
 规则：
 1. 梯号在台账（source='ledger'）中有国家，且 cc_country_mapping 命中该国家
    → 使用映射表的 region；
-2. 台账无该梯号 / 无国家 / 映射未命中 → 回退到 MODULE_REGION[module_name]；
-3. 模块也不在常量表 → 空字符串。
+2. 台账无该梯号 / 无国家 / 映射未命中 → 回退到动态主数据的模块所属大区；
+3. 模块也不在主数据 → 空字符串。
 
 结果只在查询时计算并返回给前端，不写入 st_tracking_item，也不改任何表结构。
 """
 from sqlalchemy import bindparam, text
 
-from dashboards.contract_completion.constants import MODULE_REGION, REGION_DISPLAY
+from dashboards.contract_completion import master_data as md
 from models import db
 from ship_tracking.excel_reader import canonical_ladder, normalize_text
 
@@ -23,7 +23,10 @@ def _country_key(value):
 
 
 def region_of_module(module_name):
-    return MODULE_REGION.get(normalize_text(module_name), '')
+    text = normalize_text(module_name)
+    if not text:
+        return ''
+    return md.get_module_region(text) or ''
 
 
 def _load_ledger_countries(ladder_keys):
@@ -61,8 +64,9 @@ def _load_ledger_countries(ladder_keys):
 
 
 def _load_country_regions():
-    """读取国家 → 大区1/大区2 映射，兼容「陈/刘」和「陈总/刘总」写法。"""
+    """读取国家 → 大区映射，按当前动态大区集合校验。"""
     result = {}
+    valid_regions = set(md.get_region_order()) or set(REGION_VALUES)
     try:
         rows = db.session.execute(text(
             "SELECT country, region FROM cc_country_mapping"
@@ -74,9 +78,8 @@ def _load_country_regions():
         country = _country_key(row.get('country'))
         if not country:
             continue
-        region = normalize_text(row.get('region'))
-        region = REGION_DISPLAY.get(region, region)
-        if region in REGION_VALUES:
+        region = md.normalize_region(row.get('region'))
+        if region in valid_regions:
             result[country] = region
     return result
 

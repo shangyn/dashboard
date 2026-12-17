@@ -3,7 +3,7 @@ from flask_bcrypt import Bcrypt
 from models import db, Role, User
 from dashboards.contract_completion.models import (
     LedgerContract, CountryMapping, PaymentCollection, AnnualTarget,
-    ScheduleTracking, ShipmentData
+    ScheduleTracking, ShipmentData, ModuleMaster, ModuleAlias
 )
 
 bcrypt = Bcrypt()
@@ -123,42 +123,41 @@ def seed_database(app):
 
 
 def _seed_annual_targets():
-    """同步合同完成情况表的年度指标（2026-09-30 大区重构：2 大区 + 模块级指标）
+    """仅在年度指标表完全为空时写入种子数据。
 
-    数据来源: dashboards/contract_completion/constants.py 的 ANNUAL_TARGETS
-    （由 数据源/模块任务划分9.30.xlsx 生成）。
-    表内 2026 年数据与当前大区/模块口径不一致时整体重建，保证「指标」列与任务表一致。
-    写入两类行：
-      模块级 (region, module_name=模块)  → 模块明细、年度完成比
-      大区级 (region, module_name='')    → 大区汇总
+    运行期模块与年度目标以数据库为准；映射表导入会迁移/补齐目标。
+    启动时绝不再按历史常量整表重建，否则会覆盖正式库中已调整的目标。
     """
-    from dashboards.contract_completion.constants import (
-        REGION_ORDER, ANNUAL_TARGETS, ANNUAL_TARGET_METRIC_KEYS,
-    )
+    if AnnualTarget.query.count() > 0:
+        return
 
-    expected = {(region, '') for region in REGION_ORDER}
-    expected |= {(region, module) for (region, module) in ANNUAL_TARGETS}
+    from dashboards.contract_completion.constants import ANNUAL_TARGET_METRIC_KEYS
+    from dashboards.contract_completion import master_data as master
 
-    existing = AnnualTarget.query.filter_by(target_year=2026).all()
-    if {(t.region, t.module_name or '') for t in existing} == expected:
-        return  # 已是当前口径，无需重建
+    if master.has_module_master():
+        active_modules = master.get_active_modules()
+        module_targets = {
+            (item.get('region') or '', item.get('module_name') or ''):
+                {field: 0 for field in ANNUAL_TARGET_METRIC_KEYS}
+            for item in active_modules if item.get('module_name')
+        }
+        region_order = master.get_region_order()
+    else:
+        from dashboards.contract_completion.constants import REGION_ORDER, ANNUAL_TARGETS
+        module_targets = {key: dict(value) for key, value in ANNUAL_TARGETS.items()}
+        region_order = list(REGION_ORDER)
 
-    AnnualTarget.query.filter_by(target_year=2026).delete()
-    db.session.flush()
-
-    # 模块级指标
-    for (region, module), targets in ANNUAL_TARGETS.items():
+    for (region, module), targets in module_targets.items():
         for field, metric_key in ANNUAL_TARGET_METRIC_KEYS.items():
             db.session.add(AnnualTarget(
                 target_year=2026, region=region, module_name=module,
                 metric_key=metric_key, target_value=targets.get(field, 0) or 0,
             ))
 
-    # 大区级指标 = 该大区各模块求和
-    for region in REGION_ORDER:
+    for region in region_order:
         sums = {metric_key: 0 for metric_key in ANNUAL_TARGET_METRIC_KEYS.values()}
-        for (r, _module), targets in ANNUAL_TARGETS.items():
-            if r != region:
+        for (row_region, _module), targets in module_targets.items():
+            if row_region != region:
                 continue
             for field, metric_key in ANNUAL_TARGET_METRIC_KEYS.items():
                 sums[metric_key] += targets.get(field, 0) or 0
@@ -169,9 +168,8 @@ def _seed_annual_targets():
             ))
 
     db.session.commit()
-    print('[Seed] 年度指标已按新口径重建: %d 大区 × %d 大区级 + %d 模块级 = %d 条'
-          % (len(REGION_ORDER), len(ANNUAL_TARGET_METRIC_KEYS),
-             len(ANNUAL_TARGETS), len(expected) * len(ANNUAL_TARGET_METRIC_KEYS)))
+    print('[Seed] 年度指标为空，已写入初始种子: %d 模块 + %d 大区级'
+          % (len(module_targets), len(region_order)))
 
 
 def _migrate_upload_configs():

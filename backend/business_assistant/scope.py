@@ -7,6 +7,7 @@ assigned in mf_user_scope. All other roles have no assistant access.
 from monthly_forecast.models import UserScope
 from monthly_forecast import services as mf_svc
 from ship_tracking.excel_reader import normalize_text
+from dashboards.contract_completion import master_data as md
 
 from business_assistant import resolver
 
@@ -32,11 +33,15 @@ def assistant_allowed(user):
 
 def _scoped_modules(user):
     rows = UserScope.query.filter_by(user_id=user.id).order_by(UserScope.module_name).all()
+    raw = [normalize_text(row.module_name) for row in rows if row.module_name]
+    if not md.has_module_master():
+        return list(dict.fromkeys(name for name in raw if name))
+
     result = []
-    for row in rows:
-        module = normalize_text(row.module_name)
-        if module and module not in result:
-            result.append(module)
+    for name in raw:
+        resolved = md.resolve_active_module_name(name)
+        if resolved and resolved not in result:
+            result.append(resolved)
     return result
 
 

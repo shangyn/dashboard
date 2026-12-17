@@ -91,15 +91,27 @@ def upload_file(code):
 
     # 查找并调用 handler
     handler = HANDLERS.get(code)
+    parse_result = None
     if handler:
         try:
             result = handler(saved_path)
+            parse_result = result
             record.status = 'parsed' if result.get('success') else 'error'
             record.message = result.get('message', '')
             if result.get('success'):
                 try:
+                    from dashboards.contract_completion import master_data as md
+                    md.clear_master_data_cache()
                     from dashboards.contract_completion.services import invalidate_two_year_cache
                     invalidate_two_year_cache()
+                except Exception:
+                    pass
+                try:
+                    from business_assistant import resolver as assistant_resolver
+                    for name in ('_alias_index', 'module_aliases'):
+                        func = getattr(assistant_resolver, name, None)
+                        if func is not None and hasattr(func, 'cache_clear'):
+                            func.cache_clear()
                 except Exception:
                     pass
         except Exception as e:
@@ -112,6 +124,13 @@ def upload_file(code):
     db.session.commit()
 
     data = record.to_dict()
+    if isinstance(parse_result, dict):
+        for key in (
+            'rows', 'report_path', 'active_modules', 'renamed', 'deleted',
+            'duplicates', 'invalid', 'scope_migrated', 'scope_conflicts',
+        ):
+            if key in parse_result:
+                data[key] = parse_result[key]
     if code == 'contract_ledger' and record.status == 'parsed':
         # 台账更新成功后，把排产完工/整梯发货日期同步到已追踪梯号。
         # 同步失败只作为提示返回，不影响上传本身成功。
