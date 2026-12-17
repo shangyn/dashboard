@@ -7,6 +7,7 @@ import os
 import re
 import sqlite3
 from collections import OrderedDict, defaultdict
+from functools import lru_cache
 
 from flask import g, has_app_context
 
@@ -54,6 +55,7 @@ def _text(value):
     return '' if value is None else str(value).strip()
 
 
+@lru_cache(maxsize=8192)
 def _mapping_base(value):
     text = _text(value)
     for src, dst in _DASH_MAP.items():
@@ -65,10 +67,11 @@ def _mapping_base(value):
     return re.sub(r'\s+', '', text)
 
 
+@lru_cache(maxsize=8192)
 def module_variants(value):
     base = _mapping_base(value)
     if not base:
-        return set()
+        return frozenset()
     def _digit_dash(text):
         return re.sub(r'(?<=[\u4e00-\u9fff])(?=\d)', '-', text)
 
@@ -91,7 +94,7 @@ def module_variants(value):
         variants.add(item.replace('-', '/'))
         variants.add(_digit_dash(item))
         variants.add(_digit_dash(item.replace('-', '')))
-    return {item for item in variants if item}
+    return frozenset(item for item in variants if item)
 
 
 def _cache_bucket():
@@ -209,18 +212,22 @@ def _load_active_modules_db():
         return _fallback_modules()
 
 
-def has_module_master():
-    if not has_app_context():
-        rows = _direct_rows(
-            "SELECT COUNT(*) AS total FROM cc_module_master"
-        )
-        return bool(rows and rows[0].get('total'))
+def _load_has_module_master_db():
     from dashboards.contract_completion.models import ModuleMaster
 
     try:
         return ModuleMaster.query.count() > 0
     except Exception:
         return False
+
+
+def has_module_master():
+    if not has_app_context():
+        rows = _direct_rows(
+            "SELECT COUNT(*) AS total FROM cc_module_master"
+        )
+        return bool(rows and rows[0].get('total'))
+    return _cached('has_module_master', _load_has_module_master_db)
 
 
 def get_active_modules():
@@ -235,12 +242,16 @@ def get_active_module_set():
     return set(get_active_module_names())
 
 
-def get_module_region_map():
+def _load_module_region_map():
     return {
         item['module_name']: item.get('region', '')
         for item in get_active_modules()
         if item.get('module_name')
     }
+
+
+def get_module_region_map():
+    return _cached('module_region_map', _load_module_region_map)
 
 
 def get_module_sort_order():
@@ -337,19 +348,36 @@ def get_alias_records():
         return []
 
 
+def _load_active_module_index():
+    names = get_active_module_names()
+    return {
+        'names': names,
+        'active_set': set(names),
+        'by_base': {_mapping_base(name): name for name in names},
+    }
+
+
 def resolve_active_module_name(raw, active_names=None, alias_map=None):
     text = _text(raw)
     if not text:
         return ''
-    candidates = list(active_names) if active_names is not None else get_active_module_names()
-    if not candidates:
-        return ''
-    active_set = set(candidates)
+    if active_names is None:
+        index = _cached('active_module_index', _load_active_module_index)
+        candidates = index['names']
+        if not candidates:
+            return ''
+        active_set = index['active_set']
+        by_base = index['by_base']
+    else:
+        candidates = list(active_names)
+        if not candidates:
+            return ''
+        active_set = set(candidates)
+        by_base = {_mapping_base(name): name for name in candidates}
     if text in active_set:
         return text
 
     base = _mapping_base(text)
-    by_base = {_mapping_base(name): name for name in candidates}
     if base in by_base:
         return by_base[base]
 

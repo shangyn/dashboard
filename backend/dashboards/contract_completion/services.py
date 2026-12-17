@@ -800,19 +800,21 @@ def get_two_year_comparison(include_personal=False):
     mapping = _load_mapping()
     contract_map = {}  # contract_no → (region, module)
     renovation_module = md.get_renovation_module()
-    for c in LedgerContract.query.filter(
+    for contract_no, country, product_type in LedgerContract.query.filter(
         LedgerContract.source == 'ledger'
+    ).with_entities(
+        LedgerContract.contract_no, LedgerContract.country, LedgerContract.product_type
     ).all():
-        if c.contract_no and c.country:
+        if contract_no and country:
             # 改造梯回款归入「改造」模块所属大区（与签约/排产/发货逻辑一致）
-            if c.product_type and '改造' in str(c.product_type):
+            if product_type and '改造' in str(product_type):
                 if renovation_module:
-                    contract_map[c.contract_no] = (
+                    contract_map[contract_no] = (
                         _normalize_region('', renovation_module), renovation_module)
             else:
-                cm = mapping.get(c.country)
+                cm = mapping.get(country)
                 if cm and _is_active_summary_module(cm['module']):
-                    contract_map[c.contract_no] = (cm['region'], cm['module'])
+                    contract_map[contract_no] = (cm['region'], cm['module'])
 
     # 补充 AZT 合同映射（这些合同台账中不存在，通过固定映射归入模块）
     for azt_cn, azt_module_raw in AZT_MODULE_MAP.items():
@@ -876,25 +878,40 @@ def get_two_year_comparison(include_personal=False):
         return agg[key]
 
     # 遍历台账（排除已作废）
-    for c in LedgerContract.query.filter(
+    ledger_rows = LedgerContract.query.filter(
         LedgerContract.source.in_(['ledger', 'report_a', 'report_b']),
         or_(LedgerContract.product_status == None, LedgerContract.product_status != '已作废')
-    ).all():
+    ).with_entities(
+        LedgerContract.source,
+        LedgerContract.mapped_module,
+        LedgerContract.mapped_region,
+        LedgerContract.product_type,
+        LedgerContract.country,
+        LedgerContract.sign_date,
+        LedgerContract.schedule_date,
+        LedgerContract.delivery_date,
+        LedgerContract.unit_count,
+        LedgerContract.contract_amount_rmb,
+        LedgerContract.personal_module,
+    ).all()
+    for (source, mapped_module, mapped_region, product_type, country,
+         sign_date, schedule_date, delivery_date, unit_count,
+         contract_amount_rmb, personal_module_raw) in ledger_rows:
         # 确定 region / module
-        if c.source in ('report_a', 'report_b'):
-            raw_module = c.mapped_module or ''
+        if source in ('report_a', 'report_b'):
+            raw_module = mapped_module or ''
             module = md.resolve_active_module_name(raw_module) or raw_module
             if not _is_active_summary_module(module):
                 continue
-            region = _normalize_region(c.mapped_region or '', module)
-        elif c.product_type and '改造' in str(c.product_type):
+            region = _normalize_region(mapped_region or '', module)
+        elif product_type and '改造' in str(product_type):
             # 真实改造梯优先按产品型号归入「改造」，不要求国家先在映射表里
             module = renovation_module
             if not module:
                 continue
             region = _normalize_region('', module)
-        elif c.country and c.country in mapping:
-            cm = mapping[c.country]
+        elif country and country in mapping:
+            cm = mapping[country]
             region = cm['region']
             module = cm['module']
             if not _is_active_summary_module(module):
@@ -907,65 +924,69 @@ def get_two_year_comparison(include_personal=False):
 
         d = _ensure(region, module)
         # 判断是否为真正改造梯（product_type含"改造"），其台数需从国际总计中排除
-        is_true_gaizao = bool(c.product_type and '改造' in str(c.product_type))
+        is_true_gaizao = bool(product_type and '改造' in str(product_type))
 
         # 签订
-        if c.sign_date:
-            if prev_start <= c.sign_date <= prev_end:
-                d['sign_units_prev'] += c.unit_count or 0
-                d['sign_amount_prev'] += c.contract_amount_rmb or 0
+        if sign_date:
+            if prev_start <= sign_date <= prev_end:
+                d['sign_units_prev'] += unit_count or 0
+                d['sign_amount_prev'] += contract_amount_rmb or 0
                 if is_true_gaizao:
-                    gaizao_true_units['sign_units_prev'] += c.unit_count or 0
-            if curr_start <= c.sign_date <= curr_end:
-                d['sign_units_curr'] += c.unit_count or 0
-                d['sign_amount_curr'] += c.contract_amount_rmb or 0
+                    gaizao_true_units['sign_units_prev'] += unit_count or 0
+            if curr_start <= sign_date <= curr_end:
+                d['sign_units_curr'] += unit_count or 0
+                d['sign_amount_curr'] += contract_amount_rmb or 0
                 if is_true_gaizao:
-                    gaizao_true_units['sign_units_curr'] += c.unit_count or 0
+                    gaizao_true_units['sign_units_curr'] += unit_count or 0
 
         # 排产
-        if c.schedule_date:
-            if prev_start <= c.schedule_date <= prev_end:
-                d['schedule_units_prev'] += c.unit_count or 0
-                d['schedule_amount_prev'] += c.contract_amount_rmb or 0
+        if schedule_date:
+            if prev_start <= schedule_date <= prev_end:
+                d['schedule_units_prev'] += unit_count or 0
+                d['schedule_amount_prev'] += contract_amount_rmb or 0
                 if is_true_gaizao:
-                    gaizao_true_units['schedule_units_prev'] += c.unit_count or 0
-            if curr_start <= c.schedule_date <= curr_end:
-                d['schedule_units_curr'] += c.unit_count or 0
-                d['schedule_amount_curr'] += c.contract_amount_rmb or 0
+                    gaizao_true_units['schedule_units_prev'] += unit_count or 0
+            if curr_start <= schedule_date <= curr_end:
+                d['schedule_units_curr'] += unit_count or 0
+                d['schedule_amount_curr'] += contract_amount_rmb or 0
                 if is_true_gaizao:
-                    gaizao_true_units['schedule_units_curr'] += c.unit_count or 0
+                    gaizao_true_units['schedule_units_curr'] += unit_count or 0
 
         # 发货
-        if c.delivery_date:
-            if prev_start <= c.delivery_date <= prev_end:
-                d['ship_units_prev'] += c.unit_count or 0
-                d['ship_amount_prev'] += c.contract_amount_rmb or 0
+        if delivery_date:
+            if prev_start <= delivery_date <= prev_end:
+                d['ship_units_prev'] += unit_count or 0
+                d['ship_amount_prev'] += contract_amount_rmb or 0
                 if is_true_gaizao:
-                    gaizao_true_units['ship_units_prev'] += c.unit_count or 0
-            if curr_start <= c.delivery_date <= curr_end:
-                d['ship_units_curr'] += c.unit_count or 0
-                d['ship_amount_curr'] += c.contract_amount_rmb or 0
+                    gaizao_true_units['ship_units_prev'] += unit_count or 0
+            if curr_start <= delivery_date <= curr_end:
+                d['ship_units_curr'] += unit_count or 0
+                d['ship_amount_curr'] += contract_amount_rmb or 0
                 if is_true_gaizao:
-                    gaizao_true_units['ship_units_curr'] += c.unit_count or 0
+                    gaizao_true_units['ship_units_curr'] += unit_count or 0
 
         # 报表a个人业绩：额外按人名归属到大区模块
         # 只认新模块体系：旧模块名/旧大区名的历史行跳过（重传报表a 后即为新名）
-        personal_module = md.resolve_active_module_name(c.personal_module or '')
-        personal_region = _normalize_region('', personal_module) if personal_module else ''
-        if include_personal and c.source == 'report_a' and personal_region and personal_module:
+        if include_personal and source == 'report_a':
+            personal_module = md.resolve_active_module_name(personal_module_raw or '')
+            personal_region = _normalize_region('', personal_module) if personal_module else ''
+        else:
+            personal_module = ''
+            personal_region = ''
+        if personal_region and personal_module:
             pd = _ensure(personal_region, personal_module)
             # 签订（只加金额，不加台数）
-            if c.sign_date:
-                if prev_start <= c.sign_date <= prev_end:
-                    pd['sign_amount_prev'] += c.contract_amount_rmb or 0
-                if curr_start <= c.sign_date <= curr_end:
-                    pd['sign_amount_curr'] += c.contract_amount_rmb or 0
+            if sign_date:
+                if prev_start <= sign_date <= prev_end:
+                    pd['sign_amount_prev'] += contract_amount_rmb or 0
+                if curr_start <= sign_date <= curr_end:
+                    pd['sign_amount_curr'] += contract_amount_rmb or 0
             # 排产
-            if c.schedule_date:
-                if prev_start <= c.schedule_date <= prev_end:
-                    pd['schedule_amount_prev'] += c.contract_amount_rmb or 0
-                if curr_start <= c.schedule_date <= curr_end:
-                    pd['schedule_amount_curr'] += c.contract_amount_rmb or 0
+            if schedule_date:
+                if prev_start <= schedule_date <= prev_end:
+                    pd['schedule_amount_prev'] += contract_amount_rmb or 0
+                if curr_start <= schedule_date <= curr_end:
+                    pd['schedule_amount_curr'] += contract_amount_rmb or 0
 
     # 回款聚合（排除：抵佣金/手续费、新加坡分公司关联方、DHN/YBN合同）
     payments = PaymentCollection.query.filter(
@@ -973,18 +994,22 @@ def get_two_year_comparison(include_personal=False):
         PaymentCollection.agent_name != '新加坡分公司(关联方)',
         ~PaymentCollection.contract_no.like('DHN%'),
         ~PaymentCollection.contract_no.like('YBN%'),
+    ).with_entities(
+        PaymentCollection.contract_no,
+        PaymentCollection.payment_date,
+        PaymentCollection.payment_amount_rmb,
     ).all()
-    for p in payments:
-        info = contract_map.get(p.contract_no)
+    for contract_no, payment_date, payment_amount_rmb in payments:
+        info = contract_map.get(contract_no)
         if not info:
             continue
         pregion, pmodule = info
-        amt = p.payment_amount_rmb or 0
+        amt = payment_amount_rmb or 0
         d = _ensure(pregion, pmodule)
-        if p.payment_date:
-            if prev_start <= p.payment_date <= prev_end:
+        if payment_date:
+            if prev_start <= payment_date <= prev_end:
                 d['payment_prev'] += amt
-            if curr_start <= p.payment_date <= curr_end:
+            if curr_start <= payment_date <= curr_end:
                 d['payment_curr'] += amt
 
     # ── 构建行列表 ──
