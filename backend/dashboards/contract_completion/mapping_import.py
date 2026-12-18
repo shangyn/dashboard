@@ -607,6 +607,163 @@ def _build_migration_map(pending_renames, alias_rows, new_active_names):
     return migration_map, conflicts
 
 
+def _build_residual_migration_plan(alias_rows, active_names):
+    active = set(active_names)
+    edges = []
+    for row in alias_rows:
+        if row.alias_type != 'rename':
+            continue
+        source = _text(row.alias_name)
+        target = _text(row.target_name)
+        if not source or not target or source == target:
+            continue
+        edges.append((source, target, row.applied_at, row.id or 0))
+    if not edges:
+        return {}, {}, []
+
+    adjacency = defaultdict(set)
+    for source, target, _applied_at, _row_id in edges:
+        adjacency[source].add(target)
+        adjacency[target].add(source)
+
+    legacy_targets = {}
+    for name in adjacency:
+        if name in active:
+            continue
+        visited = {name}
+        frontier = {name}
+        targets = set()
+        for _ in range(6):
+            next_frontier = set()
+            for current in frontier:
+                for neighbor in adjacency.get(current, ()):
+                    if neighbor in visited:
+                        continue
+                    visited.add(neighbor)
+                    if neighbor in active:
+                        targets.add(neighbor)
+                    else:
+                        next_frontier.add(neighbor)
+            if targets:
+                break
+            frontier = next_frontier
+            if not frontier:
+                break
+        if len(targets) == 1:
+            legacy_targets[name] = next(iter(targets))
+
+    batches = defaultdict(list)
+    for source, target, applied_at, row_id in edges:
+        key = applied_at if applied_at is not None else ('legacy', row_id)
+        batches[key].append((source, target, row_id))
+
+    def batch_order(item):
+        key, batch_edges = item
+        row_id = min(edge[2] for edge in batch_edges)
+        if isinstance(key, tuple):
+            return (0, datetime.min, row_id)
+        return (1, key, row_id)
+
+    ambiguous = {}
+    conflicts = []
+    for _key, batch_edges in reversed(sorted(batches.items(), key=batch_order)):
+        reverse_score = 0
+        forward_score = 0
+        overlap_count = 0
+        for source, target, _row_id in batch_edges:
+            source_active = source in active
+            target_active = target in active
+            if source_active and not target_active:
+                reverse_score += 1
+            elif target_active and not source_active:
+                forward_score += 1
+            elif source_active and target_active:
+                overlap_count += 1
+        if reverse_score <= forward_score or not (reverse_score or overlap_count):
+            continue
+        for source, target, _row_id in batch_edges:
+            if source not in active:
+                continue
+            if target in active:
+                existing = ambiguous.get(target)
+                if existing and existing != source:
+                    conflicts.append((target, existing, source))
+                    continue
+                ambiguous[target] = source
+            else:
+                existing = legacy_targets.get(target)
+                if existing and existing != source:
+                    conflicts.append((target, existing, source))
+                    continue
+                legacy_targets[target] = source
+        break
+
+    residual_map = {}
+    for legacy, target in legacy_targets.items():
+        if not legacy or legacy in active or legacy == target:
+            continue
+        keys = {legacy}
+        keys.update(md.module_variants(legacy))
+        for key in keys:
+            if not key or key == target or key in active:
+                continue
+            existing = residual_map.get(key)
+            if existing and existing != target:
+                conflicts.append((key, existing, target))
+                continue
+            residual_map[key] = target
+
+    ambiguous_map = {}
+    for legacy, target in ambiguous.items():
+        if legacy in active and target in active and legacy != target:
+            ambiguous_map[legacy] = target
+
+    return residual_map, ambiguous_map, conflicts
+
+
+def _collect_business_module_names():
+    from monthly_forecast.models import MonthlyInput, ShipSelection, Submission, UserScope
+    from ship_tracking.models import PlanItem, TrackingItem
+
+    def distinct_names(column):
+        return {
+            _text(row[0])
+            for row in db.session.query(column).distinct().all()
+            if _text(row[0])
+        }
+
+    return {
+        'cc_ledger_contract': (
+            distinct_names(LedgerContract.mapped_module)
+            | distinct_names(LedgerContract.personal_module)
+        ),
+        'cc_schedule_tracking': distinct_names(ScheduleTracking.mapped_module),
+        'st_plan_item': distinct_names(PlanItem.module_name),
+        'st_tracking_item': distinct_names(TrackingItem.module_name),
+        'mf_monthly_input': distinct_names(MonthlyInput.module_name),
+        'mf_ship_selection': distinct_names(ShipSelection.module_name),
+        'mf_submission': distinct_names(Submission.module_name),
+        'mf_user_scope': distinct_names(UserScope.module_name),
+        'cc_trade_module_data': distinct_names(TradeModuleData.module_name),
+        'cc_shipment_data': distinct_names(ShipmentData.module_name),
+        'cc_overseas_diff': distinct_names(OverseasDiff.module_name),
+        'cc_annual_target': distinct_names(AnnualTarget.module_name),
+    }
+
+
+def _table_migration_map(base_map, names, ambiguous_map, repair_ambiguous):
+    if not repair_ambiguous or not ambiguous_map:
+        return base_map
+    result = None
+    for source, target in ambiguous_map.items():
+        if source not in names or target in names or source in base_map:
+            continue
+        if result is None:
+            result = dict(base_map)
+        result[source] = target
+    return result if result is not None else base_map
+
+
 def _resolve_module_regions(module_rows, sheet3_module_regions, old_active, reverse_renames):
     region_warnings = []
     resolved = {}
@@ -756,7 +913,10 @@ def _replace_country_mappings(mapping_rows, now):
     db.session.flush()
 
 
-def _migrate_ledger_and_schedule(migration_map, active_region_map):
+def _migrate_ledger_and_schedule(migration_map, active_region_map,
+                                 schedule_migration_map=None):
+    if schedule_migration_map is None:
+        schedule_migration_map = migration_map
     ledger_stats = {'mapped_migrated': 0, 'personal_migrated': 0, 'region_synced': 0}
     rows = LedgerContract.query.filter(
         db.or_(
@@ -797,7 +957,7 @@ def _migrate_ledger_and_schedule(migration_map, active_region_map):
     for row in ScheduleTracking.query.all():
         if not row.mapped_module:
             continue
-        target = migration_map.get(row.mapped_module)
+        target = schedule_migration_map.get(row.mapped_module)
         if target:
             row.mapped_module = target
             schedule_stats['migrated'] += 1
@@ -811,18 +971,24 @@ def _migrate_ledger_and_schedule(migration_map, active_region_map):
     return ledger_stats, schedule_stats
 
 
-def _migrate_ship_tracking(migration_map, active_region_map):
+def _migrate_ship_tracking(migration_map, active_region_map,
+                           plan_migration_map=None, tracking_migration_map=None):
     from ship_tracking.models import PlanItem, TrackingItem
 
+    table_maps = {
+        'st_plan_item': plan_migration_map if plan_migration_map is not None else migration_map,
+        'st_tracking_item': tracking_migration_map if tracking_migration_map is not None else migration_map,
+    }
     stats = {}
     for model, label in ((PlanItem, 'st_plan_item'), (TrackingItem, 'st_tracking_item')):
+        table_map = table_maps[label]
         migrated = 0
         region_synced = 0
         for row in model.query.all():
             module = _text(row.module_name)
             if not module:
                 continue
-            target = migration_map.get(module)
+            target = table_map.get(module)
             if target:
                 row.module_name = target
                 migrated += 1
@@ -1200,7 +1366,7 @@ def _migrate_user_scope(migration_map, active_region_map, known_people, stats):
     stats.update(result)
 
 
-def _migrate_annual_targets(pending_renames, active_region_map, active_names, stats):
+def _migrate_annual_targets(module_renames, active_region_map, active_names, stats):
     result = {'years': [], 'module_rows': 0, 'region_rows': 0, 'zero_filled': 0}
     rows = AnnualTarget.query.order_by(AnnualTarget.id).all()
     years = sorted({row.target_year or 2026 for row in rows}) if rows else [datetime.now().year]
@@ -1217,8 +1383,8 @@ def _migrate_annual_targets(pending_renames, active_region_map, active_names, st
                 continue
             module = _text(row.module_name)
             region = _text(row.region)
-            if module and module in pending_renames:
-                new_module = pending_renames[module]
+            if module and module in module_renames:
+                new_module = module_renames[module]
                 priority = 3
             elif module and module in active_set:
                 new_module = module
@@ -1402,28 +1568,96 @@ def parse_country_mapping(file_path):
         _update_aliases(alias_rows, pending_renames, deleted_names, now)
         _replace_country_mappings(parsed_sheet3['mappings'], now)
 
-        migration_map, migration_conflicts = _build_migration_map(
+        pending_migration_map, migration_conflicts = _build_migration_map(
             pending_renames, alias_rows, new_active_names,
         )
+        base_migration_keys = set(pending_migration_map)
+        residual_map, ambiguous_map, residual_conflicts = _build_residual_migration_plan(
+            alias_rows, new_active_names,
+        )
+        migration_map = dict(pending_migration_map)
+        for key, target in residual_map.items():
+            existing = migration_map.get(key)
+            if existing and existing != target:
+                migration_conflicts.append((key, existing, target))
+                continue
+            migration_map[key] = target
+        migration_conflicts.extend(residual_conflicts)
+
+        business_names = _collect_business_module_names()
+        all_business_names = set()
+        for names in business_names.values():
+            all_business_names.update(names)
+        repair_ambiguous = bool(all_business_names & set(residual_map))
+        pending_sources = set(pending_renames)
+        pending_targets = set(pending_renames.values())
+        old_only_names = pending_sources - pending_targets
+        target_only_names = pending_targets - pending_sources
+        has_global_old = bool(all_business_names & old_only_names)
+        has_global_target = bool(all_business_names & target_only_names)
+        table_maps = {}
+        for table, names in business_names.items():
+            already_target = False
+            if pending_renames:
+                has_table_old = bool(names & old_only_names)
+                has_table_target = bool(names & target_only_names)
+                if has_table_target and not has_table_old:
+                    already_target = True
+                elif not has_table_old and not has_table_target:
+                    already_target = has_global_target and not has_global_old
+            if already_target:
+                table_maps[table] = dict(residual_map)
+            else:
+                table_maps[table] = _table_migration_map(
+                    migration_map, names, ambiguous_map, repair_ambiguous,
+                )
+        repaired_keys = set(residual_map) - base_migration_keys
+        if repair_ambiguous:
+            repaired_keys.update(set(ambiguous_map) - base_migration_keys)
+        repaired_modules = sorted(repaired_keys & all_business_names)
+
         migration_stats = {}
-        ledger_stats, schedule_stats = _migrate_ledger_and_schedule(migration_map, active_region_map)
+        ledger_stats, schedule_stats = _migrate_ledger_and_schedule(
+            table_maps.get('cc_ledger_contract', migration_map),
+            active_region_map,
+            table_maps.get('cc_schedule_tracking', migration_map),
+        )
         migration_stats['cc_ledger_contract'] = ledger_stats
         migration_stats['cc_schedule_tracking'] = schedule_stats
-        ship_stats = _migrate_ship_tracking(migration_map, active_region_map)
+        ship_stats = _migrate_ship_tracking(
+            migration_map,
+            active_region_map,
+            table_maps.get('st_plan_item', migration_map),
+            table_maps.get('st_tracking_item', migration_map),
+        )
         migration_stats.update(ship_stats)
-        _migrate_monthly_input(migration_map, migration_stats)
-        _migrate_ship_selection(migration_map, migration_stats)
-        _migrate_submissions(migration_map, migration_stats)
-        _migrate_trade_module_data(migration_map, migration_stats)
-        _migrate_shipment_data(migration_map, migration_stats)
-        _migrate_overseas_diff(migration_map, migration_stats)
+        _migrate_monthly_input(table_maps.get('mf_monthly_input', migration_map), migration_stats)
+        _migrate_ship_selection(table_maps.get('mf_ship_selection', migration_map), migration_stats)
+        _migrate_submissions(table_maps.get('mf_submission', migration_map), migration_stats)
+        _migrate_trade_module_data(
+            table_maps.get('cc_trade_module_data', migration_map), migration_stats,
+        )
+        _migrate_shipment_data(
+            table_maps.get('cc_shipment_data', migration_map), migration_stats,
+        )
+        _migrate_overseas_diff(
+            table_maps.get('cc_overseas_diff', migration_map), migration_stats,
+        )
+        if repaired_modules:
+            migration_stats['legacy_repaired_modules'] = repaired_modules
         if migration_conflicts:
             migration_stats['migration_conflicts'] = migration_conflicts
 
         known_people = set(module_people) | set(parsed_sheet3['business_people'])
         scope_stats = {}
-        _migrate_user_scope(migration_map, active_region_map, known_people, scope_stats)
-        _migrate_annual_targets(pending_renames, active_region_map, new_active_names, migration_stats)
+        _migrate_user_scope(
+            table_maps.get('mf_user_scope', migration_map),
+            active_region_map, known_people, scope_stats,
+        )
+        _migrate_annual_targets(
+            table_maps.get('cc_annual_target', migration_map),
+            active_region_map, new_active_names, migration_stats,
+        )
 
         db.session.commit()
 
@@ -1461,6 +1695,8 @@ def parse_country_mapping(file_path):
         ]
         if pending_renames:
             parts.append('应用改名 %d 个' % len(pending_renames))
+        if repaired_modules:
+            parts.append('修复历史旧模块 %d 个' % len(repaired_modules))
         if deleted_names:
             parts.append('停用/删除 %d 个' % len(deleted_names))
         if parsed_sheet3['duplicates']:
@@ -1474,6 +1710,7 @@ def parse_country_mapping(file_path):
             'report_path': report_path,
             'active_modules': len(new_active_names),
             'renamed': len(pending_renames),
+            'repaired': len(repaired_modules),
             'deleted': len(deleted_names),
             'duplicates': len(parsed_sheet3['duplicates']),
             'invalid': len(parsed_sheet3['invalid']),
