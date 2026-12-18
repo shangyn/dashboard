@@ -478,8 +478,10 @@ def _build_old_snapshot(existing_rows):
 
 def _resolve_changes(note_changes, old_active, new_active_names, alias_rows):
     old_names = set(old_active)
+    new_set = set(new_active_names)
     old_index = _build_variant_index(old_names)
-    new_index = _build_variant_index(set(new_active_names))
+    new_index = _build_variant_index(new_set)
+    same_active_set = old_names == new_set
 
     applied_aliases = {
         (row.alias_name, row.target_name)
@@ -497,7 +499,8 @@ def _resolve_changes(note_changes, old_active, new_active_names, alias_rows):
             continue
         if old_name == new_name:
             continue
-        if (old_name, new_name) in applied_aliases:
+        if same_active_set or ((old_name, new_name) in applied_aliases
+                               and old_name not in old_names):
             already_applied.append((old_name, new_name))
             continue
         existing = pending_renames.get(old_name)
@@ -506,7 +509,48 @@ def _resolve_changes(note_changes, old_active, new_active_names, alias_rows):
             continue
         pending_renames[old_name] = new_name
 
-    new_set = set(new_active_names)
+    # 目标版本缺少「修改说明」时，按历史改别名反向还原当前版本使用的名称。
+    # 例如 74 版把「泰国」改为「文莱/金三角」，切回 80 版时需要反向迁回；
+    # 若两个模块互换名称，先占用目标名，再沿原名链回溯（避免泰国/泰国2串位）。
+    reverse_candidates = defaultdict(set)
+    for row in alias_rows:
+        if row.alias_type != 'rename':
+            continue
+        source = _text(row.alias_name)
+        target = _text(row.target_name)
+        if not source or not target or source == target:
+            continue
+        if target in old_names and source in new_set:
+            reverse_candidates[target].add(source)
+
+    mapped_targets = set(pending_renames.values())
+    for old_name in old_active:
+        if old_name in new_set or old_name in pending_renames:
+            continue
+        choices = sorted(c for c in reverse_candidates.get(old_name, ())
+                         if c not in mapped_targets)
+        if len(choices) == 1:
+            pending_renames[old_name] = choices[0]
+            mapped_targets.add(choices[0])
+
+    changed = True
+    while changed:
+        changed = False
+        for old_name in old_active:
+            if old_name not in new_set or old_name in pending_renames:
+                continue
+            if old_name not in mapped_targets:
+                continue
+            choices = sorted(
+                c for c in reverse_candidates.get(old_name, ())
+                if c not in mapped_targets and c not in pending_renames
+            )
+            if len(choices) != 1:
+                continue
+            pending_renames[old_name] = choices[0]
+            mapped_targets.add(choices[0])
+            changed = True
+
     deleted_candidates = set()
     for raw_old in note_changes.get('deleted', []):
         matched = _match_name(raw_old, old_names, old_index)
@@ -523,10 +567,12 @@ def _resolve_changes(note_changes, old_active, new_active_names, alias_rows):
     return pending_renames, deleted, already_applied, unmatched_notes
 
 
-def _build_migration_map(pending_renames, alias_rows):
+def _build_migration_map(pending_renames, alias_rows, new_active_names):
     if not pending_renames:
         return {}, []
 
+    pending_sources = set(pending_renames)
+    new_active_set = set(new_active_names)
     alias_sources = defaultdict(list)
     for row in alias_rows:
         if row.alias_type in ('rename', 'legacy') and row.alias_name and row.target_name:
@@ -537,6 +583,8 @@ def _build_migration_map(pending_renames, alias_rows):
             return
         seen.add(name)
         for source in alias_sources.get(name, ()):
+            if source in pending_sources or source in new_active_set:
+                continue
             expand_sources(source, seen)
 
     migration_map = {}
@@ -1354,7 +1402,9 @@ def parse_country_mapping(file_path):
         _update_aliases(alias_rows, pending_renames, deleted_names, now)
         _replace_country_mappings(parsed_sheet3['mappings'], now)
 
-        migration_map, migration_conflicts = _build_migration_map(pending_renames, alias_rows)
+        migration_map, migration_conflicts = _build_migration_map(
+            pending_renames, alias_rows, new_active_names,
+        )
         migration_stats = {}
         ledger_stats, schedule_stats = _migrate_ledger_and_schedule(migration_map, active_region_map)
         migration_stats['cc_ledger_contract'] = ledger_stats
