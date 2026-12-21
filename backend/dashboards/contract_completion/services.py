@@ -770,7 +770,7 @@ def _get_category(module_name):
 def get_two_year_comparison(include_personal=False):
     """
     两年对比表 — 严格按照模板 Sheet 3 格式
-    include_personal: 为 True 时，额外把报表a签单/排产额按人名归属到各大区模块
+    include_personal: 为 True 时，额外把报表a签单/排产额、报表b发货额按人名归属到各大区模块
     日期动态计算：当年1月1日~今日，去年1月1日~去年同日
     行结构：以国家映射表为准，按大区→模块分组，含小计行、商贸行、国际总计
 
@@ -833,6 +833,7 @@ def get_two_year_comparison(include_personal=False):
         'schedule_units_prev': 0, 'schedule_units_curr': 0,
         'ship_units_prev': 0, 'ship_units_curr': 0,
     }
+    personal_ship_agg = {}
 
     def _new_entry(region, module):
         return {
@@ -965,28 +966,38 @@ def get_two_year_comparison(include_personal=False):
                 if is_true_gaizao:
                     gaizao_true_units['ship_units_curr'] += unit_count or 0
 
-        # 报表a个人业绩：额外按人名归属到大区模块
-        # 只认新模块体系：旧模块名/旧大区名的历史行跳过（重传报表a 后即为新名）
-        if include_personal and source == 'report_a':
+        # 报表a/b个人业绩：额外按人名归属到大区模块
+        # 只认新模块体系：旧模块名/旧大区名的历史行跳过（重传报表后即为新名）
+        if include_personal and source in ('report_a', 'report_b'):
             personal_module = md.resolve_active_module_name(personal_module_raw or '')
             personal_region = _normalize_region('', personal_module) if personal_module else ''
         else:
             personal_module = ''
             personal_region = ''
         if personal_region and personal_module:
-            pd = _ensure(personal_region, personal_module)
-            # 签订（只加金额，不加台数）
-            if sign_date:
-                if prev_start <= sign_date <= prev_end:
-                    pd['sign_amount_prev'] += contract_amount_rmb or 0
-                if curr_start <= sign_date <= curr_end:
-                    pd['sign_amount_curr'] += contract_amount_rmb or 0
-            # 排产
-            if schedule_date:
-                if prev_start <= schedule_date <= prev_end:
-                    pd['schedule_amount_prev'] += contract_amount_rmb or 0
-                if curr_start <= schedule_date <= curr_end:
-                    pd['schedule_amount_curr'] += contract_amount_rmb or 0
+            if source == 'report_a':
+                pd = _ensure(personal_region, personal_module)
+                # 签订（只加金额，不加台数）
+                if sign_date:
+                    if prev_start <= sign_date <= prev_end:
+                        pd['sign_amount_prev'] += contract_amount_rmb or 0
+                    if curr_start <= sign_date <= curr_end:
+                        pd['sign_amount_curr'] += contract_amount_rmb or 0
+                # 排产
+                if schedule_date:
+                    if prev_start <= schedule_date <= prev_end:
+                        pd['schedule_amount_prev'] += contract_amount_rmb or 0
+                    if curr_start <= schedule_date <= curr_end:
+                        pd['schedule_amount_curr'] += contract_amount_rmb or 0
+            elif source == 'report_b':
+                _ensure(personal_region, personal_module)
+                if delivery_date:
+                    personal_ship = personal_ship_agg.setdefault(
+                        (personal_region, personal_module), {'prev': 0.0, 'curr': 0.0})
+                    if prev_start <= delivery_date <= prev_end:
+                        personal_ship['prev'] += contract_amount_rmb or 0
+                    if curr_start <= delivery_date <= curr_end:
+                        personal_ship['curr'] += contract_amount_rmb or 0
 
     # 回款聚合（排除：抵佣金/手续费、新加坡分公司关联方、DHN/YBN合同）
     payments = PaymentCollection.query.filter(
@@ -1197,6 +1208,14 @@ def get_two_year_comparison(include_personal=False):
 
     _inject_trade_data(year_prev, 'prev')
     _inject_trade_data(year_curr, 'curr')
+
+    # 报表b个人业绩发货额：在 2025发货额/商贸汇总注入后追加，避免被模块级覆盖冲掉
+    for (pregion, pmodule), amounts in personal_ship_agg.items():
+        if not amounts['prev'] and not amounts['curr']:
+            continue
+        pd = _ensure(pregion, pmodule)
+        pd['ship_amount_prev'] += amounts['prev']
+        pd['ship_amount_curr'] += amounts['curr']
 
     # 大区排序
     region_order = list(md.get_region_order())

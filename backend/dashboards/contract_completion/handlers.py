@@ -568,7 +568,7 @@ def _load_person_module_map():
 
 
 def _resolve_personal_target(person2mod, mod2region, person_name):
-    """根据报表a col56 人名，返回 (module, region)；商贸/配件/无法判定时返回 (None, None)"""
+    """根据报表订单备注人名，返回 (module, region)；商贸/配件/改造/无法判定时返回 (None, None)"""
     target_mod = md.resolve_active_module_name(person2mod.get(person_name, '')) or ''
     if not target_mod or _is_trade_skip_module(target_mod):
         return None, None
@@ -697,6 +697,11 @@ def parse_report_b(file_path: str) -> dict:
         # G(col6): 实际发运时间
         # M(col12): 总金额（人民币）
         # P(col15): 模块
+        # Q(col16): 订单备注（人名）
+
+        # 个人业绩归属：加载 姓名->模块 与 模块->大区 映射
+        person2mod = _load_person_module_map()
+        mod2region = _build_module_region_map()
 
         accessory_modules = set(md.get_accessory_modules())
         trade_rows = []
@@ -711,12 +716,19 @@ def parse_report_b(file_path: str) -> dict:
             project_name = _safe_str(ws.cell_value(r, 2)) if ws.ncols > 2 else ''
             contract_no = _safe_str(ws.cell_value(r, 0))
 
+            # 个人业绩归属：col16 订单备注（人名）→ 目标模块/大区
+            person_name = _safe_str(ws.cell_value(r, 16)) if ws.ncols > 16 else ''
+            personal_module, personal_region = _resolve_personal_target(
+                person2mod, mod2region, person_name)
+
             trade_rows.append({
                 'contract_no': contract_no or f'REPORT_B_{r}',
                 'project_name': project_name,
                 'module_name': module_name,
                 'delivery_date': ship_date,
                 'contract_amount_rmb': amount_rmb,
+                'personal_module': personal_module,
+                'personal_region': personal_region,
             })
 
         # 删除之前的报表b来源数据
@@ -737,6 +749,8 @@ def parse_report_b(file_path: str) -> dict:
                     delivery_date=tr['delivery_date'],
                     contract_amount_rmb=tr['contract_amount_rmb'],
                     unit_count=0,
+                    personal_module=tr['personal_module'],
+                    personal_region=tr['personal_region'],
                 )
                 batch.append(lc)
                 total += 1
