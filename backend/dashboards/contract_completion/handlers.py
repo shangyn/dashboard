@@ -997,6 +997,144 @@ def parse_trade_data_2025(file_path: str) -> dict:
     return _parse_trade_data_impl(file_path, 2025)
 
 
+def parse_trade_company_summary(file_path: str) -> dict:
+    """解析「商贸公司合同统计」的「模块汇总」sheet → cc_trade_company_summary。
+
+    Excel 结构：
+      A1: 数据年份（如 2026）
+      表头行: 模块 / 签订 / 回款 / 已排产 / 已发货
+    模块汇总中的金额单位为万元，入库时转换为元。
+    """
+    from dashboards.contract_completion.models import TradeCompanySummary
+    from sqlalchemy import delete as sa_delete
+
+    wb = None
+    wb_formula = None
+    try:
+        wb = openpyxl.load_workbook(file_path, data_only=True)
+        sheet_name = next(
+            (name for name in wb.sheetnames if _safe_str(name) == '模块汇总'),
+            None,
+        )
+        if not sheet_name:
+            return {"success": False, "message": "未找到「模块汇总」工作表", "rows": 0}
+
+        ws = wb[sheet_name]
+        wb_formula = openpyxl.load_workbook(file_path, data_only=False)
+        ws_formula = wb_formula[sheet_name]
+
+        year_match = re.search(r'(\d{4})', _safe_str(ws.cell(row=1, column=1).value))
+        if not year_match:
+            return {"success": False, "message": "「模块汇总」A1 未找到四位年份", "rows": 0}
+        data_year = int(year_match.group(1))
+
+        col_map = {}
+        header_row = None
+        for r in range(1, min(ws.max_row, 10) + 1):
+            row_cols = {}
+            for c in range(1, ws.max_column + 1):
+                v = _safe_str(ws.cell(row=r, column=c).value)
+                if '模块' in v:
+                    row_cols.setdefault('module', c)
+                elif '签订' in v:
+                    row_cols.setdefault('sign', c)
+                elif '回款' in v:
+                    row_cols.setdefault('payment', c)
+                elif '排产' in v:
+                    row_cols.setdefault('schedule', c)
+                elif '发货' in v:
+                    row_cols.setdefault('ship', c)
+            if all(k in row_cols for k in ('module', 'sign', 'payment', 'schedule', 'ship')):
+                col_map = row_cols
+                header_row = r
+                break
+
+        required = (
+            ('module', '模块'), ('sign', '签订'), ('payment', '回款'),
+            ('schedule', '排产'), ('ship', '发货'),
+        )
+        missing = [label for key, label in required if key not in col_map]
+        if missing:
+            return {
+                "success": False,
+                "message": "「模块汇总」缺少列: " + "、".join(missing),
+                "rows": 0,
+            }
+
+        agg = {}
+        skipped = []
+        missing_cache = False
+        for r in range(header_row + 1, ws.max_row + 1):
+            raw_module_name = _safe_str(ws.cell(row=r, column=col_map['module']).value)
+            if not raw_module_name:
+                continue
+
+            values = {}
+            for key in ('sign', 'payment', 'schedule', 'ship'):
+                c = col_map[key]
+                raw_val = ws.cell(row=r, column=c).value
+                formula_val = ws_formula.cell(row=r, column=c).value
+                if raw_val is None and isinstance(formula_val, str) and formula_val.startswith('='):
+                    missing_cache = True
+                    break
+                values[key] = _safe_float(raw_val) * 10000
+            if missing_cache:
+                break
+
+            module_name = md.resolve_active_module_name(raw_module_name) or raw_module_name
+            if not md.is_active_module(module_name):
+                skipped.append(raw_module_name)
+                continue
+            if not any(values.values()):
+                continue
+
+            cur = agg.setdefault(
+                module_name,
+                {'sign': 0.0, 'payment': 0.0, 'schedule': 0.0, 'ship': 0.0},
+            )
+            for key, value in values.items():
+                cur[key] += value
+
+        if missing_cache:
+            return {
+                "success": False,
+                "message": "「模块汇总」存在未缓存的公式值，请先用 Excel/WPS 打开并保存后再上传",
+                "rows": 0,
+            }
+
+        db.session.execute(
+            sa_delete(TradeCompanySummary).where(TradeCompanySummary.data_year == data_year)
+        )
+
+        for module_name, values in sorted(agg.items()):
+            db.session.add(TradeCompanySummary(
+                data_year=data_year,
+                module_name=module_name,
+                sign_amount=values['sign'],
+                payment_amount=values['payment'],
+                schedule_amount=values['schedule'],
+                ship_amount=values['ship'],
+            ))
+
+        db.session.commit()
+        msg = f"商贸公司合同统计导入 {len(agg)} 条（{data_year}年）"
+        if skipped:
+            skipped_names = sorted(set(skipped))
+            msg += f"，跳过未匹配模块 {len(skipped_names)} 个：{'、'.join(skipped_names[:10])}"
+            if len(skipped_names) > 10:
+                msg += '等'
+        return {"success": True, "message": msg, "rows": len(agg)}
+
+    except Exception as e:
+        db.session.rollback()
+        return {"success": False, "message": f"商贸公司合同统计解析失败: {str(e)}", "rows": 0}
+    finally:
+        if wb is not None:
+            wb.close()
+        if wb_formula is not None:
+            wb_formula.close()
+
+
 # ── Handler 7b: 2025发货额 ──────────────────────────────
 
 def parse_shipment_data_2025(file_path: str) -> dict:

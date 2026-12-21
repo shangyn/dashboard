@@ -224,4 +224,18 @@ def _migrate_upload_configs():
         db.session.add(shipment)
         print('[Seed] 已新增上传配置: contract_shipment_2025 (发货额2025)')
 
+    # 5. 新增 contract_trade_company_summary（商贸公司合同统计）
+    if cc_parent and not UploadConfig.query.filter_by(code='contract_trade_company_summary').first():
+        trade_company = UploadConfig(
+            parent_id=cc_parent.id,
+            code='contract_trade_company_summary',
+            name='商贸公司合同统计',
+            permission=cc_parent.permission,
+            file_types='.xlsx,.xls',
+            is_active=True,
+            sort_order=61,
+        )
+        db.session.add(trade_company)
+        print('[Seed] 已新增上传配置: contract_trade_company_summary (商贸公司合同统计)')
+
     db.session.commit()

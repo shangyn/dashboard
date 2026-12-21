@@ -127,6 +127,25 @@ class TradeModuleData(db.Model):
                 if c.name not in ('id',)}
 
 
+class TradeCompanySummary(db.Model):
+    """商贸公司合同统计-模块汇总 — 仅追加到含配件视图"""
+    __tablename__ = 'cc_trade_company_summary'
+
+    id = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    data_year = db.Column(db.Integer, index=True, default=2026)           # 数据年份（Excel A1）
+    module_name = db.Column(db.String(100), index=True)                    # 模块名
+    sign_amount = db.Column(db.Float, default=0.0)                        # 签订额（元）
+    payment_amount = db.Column(db.Float, default=0.0)                     # 回款额（元）
+    schedule_amount = db.Column(db.Float, default=0.0)                    # 排产额（元）
+    ship_amount = db.Column(db.Float, default=0.0)                        # 发货额（元）
+    uploaded_at = db.Column(db.DateTime, default=datetime.now)
+
+    def to_dict(self):
+        return {c.name: getattr(self, c.name)
+                for c in self.__table__.columns
+                if c.name not in ('id',)}
+
+
 class ShipmentData(db.Model):
     """2025发货额数据 — 从 2025发货额.xlsx 上传（按模块全量替换指定年份）
 

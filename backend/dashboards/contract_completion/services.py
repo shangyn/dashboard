@@ -10,7 +10,8 @@ from sqlalchemy import func, or_
 from models import db
 from dashboards.contract_completion.models import (
     LedgerContract, CountryMapping, PaymentCollection, AnnualTarget,
-    TradeModuleData, OverseasDiff, ShipmentData, ModuleMaster, ModuleAlias,
+    TradeModuleData, TradeCompanySummary, OverseasDiff, ShipmentData,
+    ModuleMaster, ModuleAlias,
 )
 from dashboards.contract_completion import master_data as md
 
@@ -18,6 +19,9 @@ from dashboards.contract_completion import master_data as md
 
 _two_year_cache = None          # 两年对比表缓存结果
 _two_year_fingerprint = None    # 缓存时的数据指纹
+
+# 2025 年改造发货仅有模块级汇总，没有国家明细，不参与国家拆分
+_RENOVATION_SHIP_SPLIT_MIN_YEAR = 2026
 
 
 def _get_data_fingerprint():
@@ -49,6 +53,7 @@ def _get_data_fingerprint():
         _sig(CountryMapping),
         _sig(PaymentCollection),
         _sig(TradeModuleData),
+        _sig(TradeCompanySummary),
         _sig(OverseasDiff),
         _sig(ShipmentData),
         (date.today() - timedelta(days=1)).isoformat(),
@@ -770,7 +775,8 @@ def _get_category(module_name):
 def get_two_year_comparison(include_personal=False):
     """
     两年对比表 — 严格按照模板 Sheet 3 格式
-    include_personal: 为 True 时，额外把报表a签单/排产额、报表b发货额按人名归属到各大区模块
+    include_personal: 为 True 时（含配件视图），额外把报表a/b个人业绩、改造国家映射业绩、
+                      商贸公司合同统计追加到各大区模块
     日期动态计算：当年1月1日~今日，去年1月1日~去年同日
     行结构：以国家映射表为准，按大区→模块分组，含小计行、商贸行、国际总计
 
@@ -800,6 +806,20 @@ def get_two_year_comparison(include_personal=False):
     mapping = _load_mapping()
     contract_map = {}  # contract_no → (region, module)
     renovation_module = md.get_renovation_module()
+    renovation_target_by_country = {}
+    renovation_target_by_contract = {}
+    renovation_extra_agg = {}
+    if include_personal and renovation_module:
+        for country, cm in mapping.items():
+            target_module = cm.get('module') or ''
+            if not target_module or target_module == renovation_module:
+                continue
+            if not _is_active_summary_module(target_module):
+                continue
+            target_region = _normalize_region(cm.get('region') or '', target_module)
+            if target_region:
+                renovation_target_by_country[country] = (target_region, target_module)
+
     for contract_no, country, product_type in LedgerContract.query.filter(
         LedgerContract.source == 'ledger'
     ).with_entities(
@@ -811,6 +831,10 @@ def get_two_year_comparison(include_personal=False):
                 if renovation_module:
                     contract_map[contract_no] = (
                         _normalize_region('', renovation_module), renovation_module)
+                    if include_personal:
+                        target = renovation_target_by_country.get(country)
+                        if target:
+                            renovation_target_by_contract[contract_no] = target
             else:
                 cm = mapping.get(country)
                 if cm and _is_active_summary_module(cm['module']):
@@ -877,6 +901,14 @@ def get_two_year_comparison(include_personal=False):
         if key not in agg:
             agg[key] = _new_entry(region, module)
         return agg[key]
+
+    def _ensure_renovation_extra(target):
+        return renovation_extra_agg.setdefault(target, {
+            'sign_amount_prev': 0.0, 'sign_amount_curr': 0.0,
+            'schedule_amount_prev': 0.0, 'schedule_amount_curr': 0.0,
+            'ship_amount_prev': 0.0, 'ship_amount_curr': 0.0,
+            'payment_prev': 0.0, 'payment_curr': 0.0,
+        })
 
     # 遍历台账（排除已作废）
     ledger_rows = LedgerContract.query.filter(
@@ -966,6 +998,28 @@ def get_two_year_comparison(include_personal=False):
                 if is_true_gaizao:
                     gaizao_true_units['ship_units_curr'] += unit_count or 0
 
+        # 改造额外业绩：原改造模块保留原值，再按国家映射追加到目标模块（不加台数）
+        if include_personal and source == 'ledger' and is_true_gaizao and country:
+            target = renovation_target_by_country.get(country)
+            if target:
+                rd = _ensure_renovation_extra(target)
+                amt = contract_amount_rmb or 0
+                if sign_date:
+                    if prev_start <= sign_date <= prev_end:
+                        rd['sign_amount_prev'] += amt
+                    if curr_start <= sign_date <= curr_end:
+                        rd['sign_amount_curr'] += amt
+                if schedule_date:
+                    if prev_start <= schedule_date <= prev_end:
+                        rd['schedule_amount_prev'] += amt
+                    if curr_start <= schedule_date <= curr_end:
+                        rd['schedule_amount_curr'] += amt
+                if delivery_date:
+                    if delivery_date.year >= _RENOVATION_SHIP_SPLIT_MIN_YEAR and prev_start <= delivery_date <= prev_end:
+                        rd['ship_amount_prev'] += amt
+                    if curr_start <= delivery_date <= curr_end:
+                        rd['ship_amount_curr'] += amt
+
         # 报表a/b个人业绩：额外按人名归属到大区模块
         # 只认新模块体系：旧模块名/旧大区名的历史行跳过（重传报表后即为新名）
         if include_personal and source in ('report_a', 'report_b'):
@@ -1022,6 +1076,14 @@ def get_two_year_comparison(include_personal=False):
                 d['payment_prev'] += amt
             if curr_start <= payment_date <= curr_end:
                 d['payment_curr'] += amt
+        if include_personal and payment_date and pmodule == renovation_module:
+            target = renovation_target_by_contract.get(contract_no)
+            if target:
+                rd = _ensure_renovation_extra(target)
+                if prev_start <= payment_date <= prev_end:
+                    rd['payment_prev'] += amt
+                if curr_start <= payment_date <= curr_end:
+                    rd['payment_curr'] += amt
 
     # ── 构建行列表 ──
     rows = []
@@ -1216,6 +1278,36 @@ def get_two_year_comparison(include_personal=False):
         pd = _ensure(pregion, pmodule)
         pd['ship_amount_prev'] += amounts['prev']
         pd['ship_amount_curr'] += amounts['curr']
+
+    if include_personal:
+        # 改造额外业绩：在发货/商贸模块级覆盖之后追加，确保不会被冲掉
+        for target, amounts in renovation_extra_agg.items():
+            rd = _ensure(*target)
+            for field, value in amounts.items():
+                if value:
+                    rd[field] += value
+
+        # 商贸公司合同统计：按模块追加签订/排产/发货/回款，不覆盖现有数据
+        def _inject_trade_company_summary(year, suffix):
+            for ts in TradeCompanySummary.query.filter_by(data_year=year).all():
+                tmod = md.resolve_active_module_name(ts.module_name or '') or (ts.module_name or '')
+                if not tmod or not _is_active_summary_module(tmod):
+                    continue
+                tregion = md.get_module_region(tmod) or _normalize_region('', tmod)
+                if not tregion:
+                    continue
+                d = _ensure(tregion, tmod)
+                if ts.sign_amount:
+                    d[f'sign_amount_{suffix}'] += float(ts.sign_amount or 0)
+                if ts.schedule_amount:
+                    d[f'schedule_amount_{suffix}'] += float(ts.schedule_amount or 0)
+                if ts.ship_amount:
+                    d[f'ship_amount_{suffix}'] += float(ts.ship_amount or 0)
+                if ts.payment_amount:
+                    d[f'payment_{suffix}'] += float(ts.payment_amount or 0)
+
+        _inject_trade_company_summary(year_prev, 'prev')
+        _inject_trade_company_summary(year_curr, 'curr')
 
     # 大区排序
     region_order = list(md.get_region_order())
