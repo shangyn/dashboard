@@ -1,5 +1,6 @@
-"""「国家-市场-业务员」映射文件版本识别与选择。"""
+"""「国家-市场-业务员」映射文件版本识别、选择与人员模块映射读取。"""
 import os
+import re
 
 from dashboards.contract_completion import master_data as md
 from dashboards.contract_completion.constants import EIGHT_REGION_ORDER
@@ -89,3 +90,82 @@ def select_mapping_file(paths, prefer_eight_when_unknown=True):
         if matched:
             entries = matched
     return max(entries, key=lambda entry: (entry[0], entry[1]))[1]
+
+
+PERSON_MODULE_SHEET = '所有人员对模块'
+_PERSON_EMPTY = {'', '（空）', '(空)', '空', '无', '待定', '/', '-', '—', '0', '#N/A'}
+_PERSON_SPLIT = '／/、,，;；'
+
+
+def split_person_names(value):
+    """人名归一化：去空白并拆分多个人名。"""
+    text = '' if value is None else str(value).strip()
+    if not text:
+        return []
+    names = []
+    for part in re.split('[' + re.escape(_PERSON_SPLIT) + ']', text):
+        name = part.strip()
+        if name in _PERSON_EMPTY:
+            continue
+        names.append(name)
+    return names
+
+
+def load_person_module_map_from_workbook(workbook):
+    """从「所有人员对模块」读取 人员 -> 模块 映射，缺失、空表或一人多模块时报错。"""
+    if PERSON_MODULE_SHEET not in workbook.sheetnames:
+        raise ValueError('未找到「%s」工作表' % PERSON_MODULE_SHEET)
+
+    worksheet = workbook[PERSON_MODULE_SHEET]
+    header_row = None
+    person_col = None
+    module_col = None
+    for row_index, row in enumerate(worksheet.iter_rows(values_only=True), start=1):
+        cells = ['' if cell is None else str(cell).strip() for cell in row]
+        if '人员' in cells and '模块' in cells:
+            header_row = row_index
+            person_col = cells.index('人员')
+            module_col = cells.index('模块')
+            break
+    if header_row is None:
+        raise ValueError('「%s」缺少「人员/模块」表头' % PERSON_MODULE_SHEET)
+
+    mapping = {}
+    conflicts = {}
+    for row in worksheet.iter_rows(min_row=header_row + 1, values_only=True):
+        person_value = row[person_col] if person_col < len(row) else None
+        module_value = row[module_col] if module_col < len(row) else None
+        module = '' if module_value is None else str(module_value).strip()
+        if not module or module in _PERSON_EMPTY or module == '模块':
+            continue
+        for person in split_person_names(person_value):
+            previous = mapping.get(person)
+            if previous is not None and previous != module:
+                modules = conflicts.setdefault(person, [previous])
+                if module not in modules:
+                    modules.append(module)
+                continue
+            mapping.setdefault(person, module)
+
+    if conflicts:
+        details = '；'.join(
+            '%s（%s）' % (person, '、'.join(modules))
+            for person, modules in sorted(conflicts.items())
+        )
+        raise ValueError('「%s」存在同一人员对应多个模块：%s' % (PERSON_MODULE_SHEET, details))
+    if not mapping:
+        raise ValueError('「%s」没有有效人员映射' % PERSON_MODULE_SHEET)
+    return mapping
+
+
+def load_person_module_map_from_file(path):
+    """读取指定「国家-市场-业务员」表中的人员模块映射。"""
+    if not path or not os.path.isfile(path):
+        raise ValueError('映射表文件不存在')
+    import openpyxl
+
+    workbook = openpyxl.load_workbook(path, data_only=True, read_only=True)
+    try:
+        return load_person_module_map_from_workbook(workbook)
+    finally:
+        workbook.close()

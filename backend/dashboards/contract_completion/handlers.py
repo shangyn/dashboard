@@ -14,7 +14,11 @@ from dashboards.contract_completion.models import (
     LedgerContract, CountryMapping, PaymentCollection, ScheduleTracking
 )
 from dashboards.contract_completion import master_data as md
-from dashboards.contract_completion.mapping_files import select_mapping_file
+from dashboards.contract_completion.mapping_files import (
+    load_person_module_map_from_file,
+    select_mapping_file,
+    split_person_names,
+)
 
 
 # ── 工具函数 ──────────────────────────────────────────────
@@ -465,11 +469,6 @@ def _is_trade_skip_module(module_name):
     return md.is_trade_like_module(resolved) or md.is_trade_like_module(raw)
 
 
-_PERSON_SHEET_NAMES = ('模块-模主-助理', '任命令模块-模主', '模主+助理对应模块')
-_PERSON_EMPTY = ('', '（空）', '(空)', '空', '无', '待定', '/', '-', '—', '0', '#N/A')
-_PERSON_SPLIT = '／/、,，;；'
-
-
 def _person_dirs():
     """业务员表所在目录：上传目录与 数据源/（未上传新表时可直接用源表）"""
     here = os.path.abspath(os.path.dirname(__file__))                  # backend/dashboards/contract_completion
@@ -500,82 +499,24 @@ def _latest_person_file():
     return select_mapping_file(paths)
 
 
-def _clean_person_name(value):
-    """人名归一化：去空白 + 拆分 '张三/李四'；返回候选列表"""
-    text = '' if value is None else str(value).strip()
-    if not text:
-        return []
-    out = []
-    for part in re.split('[' + re.escape(_PERSON_SPLIT) + ']', text):
-        part = part.strip()
-        if part in _PERSON_EMPTY:
-            continue
-        out.append(part)
-    return out
-
-
 def _load_person_module_map():
-    """加载人名 -> 模块映射；优先使用数据库模块主数据。
-
-    值与旧「整梯模块对应表」口径一致：模主 + 助理 都算模块归属人，
-    因为报表a 的 col56（订单备注）可能写模主，也可能写助理。
-    """
-    if md.has_module_master():
-        return md.get_person_module_map(include_assistants=True)
-
-    import openpyxl
+    """加载人名 -> 模块映射，统一读取上传表中的「所有人员对模块」sheet。"""
     path = _latest_person_file()
     if not path:
-        return {}
-    wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
-    try:
-        sheet_name = next((n for n in _PERSON_SHEET_NAMES if n in wb.sheetnames), None)
-        if sheet_name is None:
-            return {}
-        ws = wb[sheet_name]
-        mapping = {}
-        header = None
-        col_module = col_person = None
-        person_cols = []
-        for row in ws.iter_rows(values_only=True):
-            cells = [str(c).strip() if c is not None else '' for c in row]
-            if header is None:
-                if '模块' in cells:
-                    header = cells
-                    col_module = cells.index('模块')
-                    person_cols = [i for i, c in enumerate(cells)
-                                   if c in ('模主', '助理', '助理2', '业务员', '姓名')]
-                    # 助理列可能有两列，第二列表头为空（D:E 两列助理都读取）。
-                    for i, c in enumerate(cells):
-                        if c == '助理':
-                            j = i + 1
-                            while j < len(cells) and cells[j] in ('', '助理', '助理2', '助理3'):
-                                if j not in person_cols:
-                                    person_cols.append(j)
-                                j += 1
-                continue
-            module = cells[col_module] if col_module < len(cells) else ''
-            if not module or module == '模块':
-                continue
-            for idx in person_cols:
-                person = cells[idx] if idx < len(cells) else ''
-                for name in _clean_person_name(person):
-                    if name not in mapping:
-                        mapping[name] = module
-        return mapping
-    finally:
-        wb.close()
+        raise ValueError('未找到「国家-市场-业务员」表，请先上传')
+    return load_person_module_map_from_file(path)
 
 
 def _resolve_personal_target(person2mod, mod2region, person_name):
     """根据报表订单备注人名，返回 (module, region)；商贸/配件/改造/无法判定时返回 (None, None)"""
-    target_mod = md.resolve_active_module_name(person2mod.get(person_name, '')) or ''
-    if not target_mod or _is_trade_skip_module(target_mod):
-        return None, None
-    region = mod2region.get(target_mod)
-    if not region:
-        return None, None
-    return target_mod, region
+    for name in split_person_names(person_name):
+        target_mod = md.resolve_active_module_name(person2mod.get(name, '')) or ''
+        if not target_mod or _is_trade_skip_module(target_mod):
+            continue
+        region = mod2region.get(target_mod)
+        if region:
+            return target_mod, region
+    return None, None
 
 
 def parse_report_a(file_path: str) -> dict:

@@ -31,6 +31,7 @@ from dashboards.contract_completion.models import (
     TradeCompanySummary,
     TradeModuleData,
 )
+from dashboards.contract_completion.mapping_files import load_person_module_map_from_workbook
 
 
 _MODULE_SHEETS = ('模块-模主-助理', '任命令模块-模主', '模主+助理对应模块')
@@ -1761,6 +1762,7 @@ def parse_country_mapping(file_path):
     workbook = None
     try:
         workbook = openpyxl.load_workbook(file_path, data_only=True)
+        load_person_module_map_from_workbook(workbook)
         module_ws = _find_module_sheet(workbook)
         sheet3_ws = _find_sheet3(workbook)
 
