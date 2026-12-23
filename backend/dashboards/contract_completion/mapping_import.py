@@ -22,6 +22,7 @@ from dashboards.contract_completion.constants import (
 from dashboards.contract_completion.models import (
     AnnualTarget,
     CountryMapping,
+    InstallModuleData,
     LedgerContract,
     ModuleAlias,
     ModuleMaster,
@@ -46,6 +47,7 @@ _MF_INPUT_SUM_FIELDS = (
     'other_expense_amount',
 )
 _TRADE_SUM_FIELDS = ('sign_amount', 'payment_amount', 'schedule_amount', 'ship_amount')
+_INSTALL_SUM_FIELDS = ('sign_amount', 'schedule_amount', 'ship_amount')
 _OVERSEAS_DIFF_FIELDS = ('sign_diff', 'schedule_diff', 'ship_diff', 'payment_diff')
 _METRIC_DB_KEYS = list(dict.fromkeys(ANNUAL_TARGET_METRIC_KEYS.values()))
 
@@ -789,6 +791,7 @@ def _collect_business_module_names():
         'mf_user_scope': distinct_names(UserScope.module_name),
         'cc_trade_module_data': distinct_names(TradeModuleData.module_name),
         'cc_trade_company_summary': distinct_names(TradeCompanySummary.module_name),
+        'cc_install_module_data': distinct_names(InstallModuleData.module_name),
         'cc_shipment_data': distinct_names(ShipmentData.module_name),
         'cc_overseas_diff': distinct_names(OverseasDiff.module_name),
         'cc_annual_target': distinct_names(AnnualTarget.module_name),
@@ -1394,6 +1397,48 @@ def _migrate_trade_company_summary(migration_map, stats):
     stats['cc_trade_company_summary'] = result
 
 
+def _migrate_install_module_data(migration_map, stats):
+    result = {'migrated': 0, 'merged': 0}
+    if not migration_map:
+        stats['cc_install_module_data'] = result
+        return
+    candidates = InstallModuleData.query.filter(
+        InstallModuleData.module_name.in_(list(migration_map.keys()))
+    ).order_by(InstallModuleData.id).all()
+    if not candidates:
+        stats['cc_install_module_data'] = result
+        return
+
+    pending = []
+    for index, row in enumerate(candidates):
+        pending.append((row, migration_map.get(_text(row.module_name), _text(row.module_name)), row.data_year))
+        row.module_name = '__cc_mig_install_%s_%s__' % (row.id or index, index)
+    db.session.flush()
+
+    target_names = {target for _row, target, _year in pending}
+    existing_by_key = {}
+    for row in InstallModuleData.query.filter(
+        InstallModuleData.module_name.in_(list(target_names))
+    ).all():
+        existing_by_key[(row.data_year, row.module_name)] = row
+
+    for row, target, year in pending:
+        key = (year, target)
+        existing = existing_by_key.get(key)
+        if existing is not None:
+            for field in _INSTALL_SUM_FIELDS:
+                setattr(existing, field, float(getattr(existing, field) or 0) + float(getattr(row, field) or 0))
+            existing.uploaded_at = _max_datetime(existing.uploaded_at, row.uploaded_at)
+            db.session.delete(row)
+            result['merged'] += 1
+        else:
+            row.module_name = target
+            existing_by_key[key] = row
+            result['migrated'] += 1
+    db.session.flush()
+    stats['cc_install_module_data'] = result
+
+
 def _migrate_shipment_data(migration_map, stats):
     result = {'migrated': 0, 'merged': 0}
     migration_map = migration_map or {}
@@ -1886,6 +1931,9 @@ def parse_country_mapping(file_path):
         )
         _migrate_trade_company_summary(
             table_maps.get('cc_trade_company_summary', migration_map), migration_stats,
+        )
+        _migrate_install_module_data(
+            table_maps.get('cc_install_module_data', migration_map), migration_stats,
         )
         _migrate_shipment_data(
             table_maps.get('cc_shipment_data', migration_map), migration_stats,

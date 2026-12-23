@@ -1076,7 +1076,134 @@ def parse_trade_company_summary(file_path: str) -> dict:
             wb_formula.close()
 
 
-# ── Handler 7b: 2025发货额 ──────────────────────────────
+# ── Handler 7b: 安装台账模块汇总 ─────────────────────────
+
+_INSTALL_METRICS = (('sign', '签订'), ('schedule', '排产'), ('ship', '发货'))
+
+
+def _parse_install_module_rows(file_path: str):
+    """解析安装台账「模块汇总」中2026年的签订/排产/发货额（万元转元）。"""
+    wb = openpyxl.load_workbook(file_path, data_only=True)
+    wb_formula = None
+    try:
+        sheet_name = next(
+            (name for name in wb.sheetnames if _safe_str(name) == '模块汇总'),
+            None,
+        )
+        if not sheet_name:
+            raise ValueError('未找到「模块汇总」工作表')
+
+        ws = wb[sheet_name]
+        metric_row = None
+        metric_labels = [label for _, label in _INSTALL_METRICS]
+        for r in range(1, min(ws.max_row, 10) + 1):
+            row_values = [_safe_str(ws.cell(row=r, column=c).value)
+                          for c in range(1, ws.max_column + 1)]
+            if all(label in row_values for label in metric_labels):
+                metric_row = r
+                break
+        if metric_row is None:
+            raise ValueError('「模块汇总」未找到签订/排产/发货表头')
+
+        col_map = {}
+        for c in range(1, ws.max_column + 1):
+            metric = _safe_str(ws.cell(row=metric_row, column=c).value)
+            metric_key = next((key for key, label in _INSTALL_METRICS if label == metric), None)
+            if not metric_key or metric_key in col_map:
+                continue
+            year = None
+            for y in range(metric_row - 1, 0, -1):
+                match = re.search(r'(?<!\d)(20\d{2})(?!\d)', _safe_str(ws.cell(row=y, column=c).value))
+                if match:
+                    year = int(match.group(1))
+                    break
+            if year == 2026:
+                col_map[metric_key] = c
+        if len(col_map) < len(_INSTALL_METRICS):
+            raise ValueError('「模块汇总」未找到2026年签订/排产/发货列')
+
+        module_col = None
+        for r in range(1, metric_row + 1):
+            for c in range(1, ws.max_column + 1):
+                if _safe_str(ws.cell(row=r, column=c).value) in ('模块', '模块名称'):
+                    module_col = c
+                    break
+            if module_col:
+                break
+        if module_col is None:
+            module_col = 1
+
+        wb_formula = openpyxl.load_workbook(file_path, data_only=False)
+        ws_formula = wb_formula[sheet_name]
+        agg = {}
+        skipped = []
+        for r in range(metric_row + 1, ws.max_row + 1):
+            raw_module_name = _safe_str(ws.cell(row=r, column=module_col).value)
+            if not raw_module_name or raw_module_name in ('模块', '模块名称'):
+                continue
+            if any(part in raw_module_name for part in ('合计', '小计')):
+                continue
+
+            values = {}
+            for metric_key, _label in _INSTALL_METRICS:
+                c = col_map[metric_key]
+                raw_val = ws.cell(row=r, column=c).value
+                formula_val = ws_formula.cell(row=r, column=c).value
+                if raw_val is None and isinstance(formula_val, str) and formula_val.startswith('='):
+                    raise ValueError('「模块汇总」存在未缓存的公式值，请先用 Excel/WPS 打开并保存后再上传')
+                values[metric_key] = _safe_float(raw_val) * 10000
+
+            module_name = md.resolve_active_module_name(raw_module_name) or raw_module_name
+            if not md.is_active_module(module_name):
+                skipped.append(raw_module_name)
+                continue
+            if not any(values.values()):
+                continue
+            cur = agg.setdefault(module_name, {'sign': 0.0, 'schedule': 0.0, 'ship': 0.0})
+            for metric_key, _label in _INSTALL_METRICS:
+                cur[metric_key] += values[metric_key]
+        return agg, skipped
+    finally:
+        wb.close()
+        if wb_formula is not None:
+            wb_formula.close()
+
+
+def parse_install_ledger(file_path: str) -> dict:
+    """解析安装台账.xlsx「模块汇总」→ cc_install_module_data（2026年）。"""
+    from dashboards.contract_completion.models import InstallModuleData
+    from sqlalchemy import delete as sa_delete
+
+    try:
+        agg, skipped = _parse_install_module_rows(file_path)
+        db.session.execute(
+            sa_delete(InstallModuleData).where(InstallModuleData.data_year == 2026)
+        )
+        for module_name, values in sorted(agg.items()):
+            db.session.add(InstallModuleData(
+                data_year=2026,
+                module_name=module_name,
+                sign_amount=values['sign'],
+                schedule_amount=values['schedule'],
+                ship_amount=values['ship'],
+            ))
+        db.session.commit()
+        msg = f"安装台账导入 {len(agg)} 条（2026年）"
+        if skipped:
+            skipped_names = sorted(set(skipped))
+            msg += f"，跳过未匹配模块 {len(skipped_names)} 个：{'、'.join(skipped_names[:10])}"
+            if len(skipped_names) > 10:
+                msg += '等'
+        return {"success": True, "message": msg, "rows": len(agg)}
+    except ValueError as e:
+        db.session.rollback()
+        return {"success": False, "message": str(e), "rows": 0}
+    except Exception as e:
+        db.session.rollback()
+        return {"success": False, "message": f"安装台账解析失败: {str(e)}", "rows": 0}
+
+
+# ── Handler 7c: 2025发货额 ──────────────────────────────
 
 def parse_shipment_data_2025(file_path: str) -> dict:
     """解析 2025发货额.xlsx → cc_shipment_data（全量替换 2025 年）

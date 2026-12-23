@@ -146,6 +146,24 @@ class TradeCompanySummary(db.Model):
                 if c.name not in ('id',)}
 
 
+class InstallModuleData(db.Model):
+    """安装台账模块汇总数据 — 从安装台账.xlsx「模块汇总」上传（2026年签订/排产/发货）。"""
+    __tablename__ = 'cc_install_module_data'
+
+    id = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    data_year = db.Column(db.Integer, index=True, default=2026)
+    module_name = db.Column(db.String(100), index=True)
+    sign_amount = db.Column(db.Float, default=0.0)
+    schedule_amount = db.Column(db.Float, default=0.0)
+    ship_amount = db.Column(db.Float, default=0.0)
+    uploaded_at = db.Column(db.DateTime, default=datetime.now)
+
+    def to_dict(self):
+        return {c.name: getattr(self, c.name)
+                for c in self.__table__.columns
+                if c.name not in ('id',)}
+
+
 class ShipmentData(db.Model):
     """2025发货额数据 — 从 2025发货额.xlsx 上传（按模块全量替换指定年份）
 

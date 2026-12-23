@@ -238,4 +238,18 @@ def _migrate_upload_configs():
         db.session.add(trade_company)
         print('[Seed] 已新增上传配置: contract_trade_company_summary (商贸公司合同统计)')
 
+    # 6. 新增 contract_install_ledger（安装台账）
+    if cc_parent and not UploadConfig.query.filter_by(code='contract_install_ledger').first():
+        install_ledger = UploadConfig(
+            parent_id=cc_parent.id,
+            code='contract_install_ledger',
+            name='安装台账',
+            permission=cc_parent.permission,
+            file_types='.xlsx',
+            is_active=True,
+            sort_order=62,
+        )
+        db.session.add(install_ledger)
+        print('[Seed] 已新增上传配置: contract_install_ledger (安装台账)')
+
     db.session.commit()

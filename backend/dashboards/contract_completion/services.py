@@ -11,7 +11,7 @@ from sqlalchemy import func, or_
 from models import db
 from dashboards.contract_completion.models import (
     LedgerContract, CountryMapping, PaymentCollection, AnnualTarget,
-    TradeModuleData, TradeCompanySummary, OverseasDiff, ShipmentData,
+    TradeModuleData, TradeCompanySummary, InstallModuleData, OverseasDiff, ShipmentData,
     ModuleMaster, ModuleAlias,
 )
 from dashboards.contract_completion import master_data as md
@@ -55,6 +55,7 @@ def _get_data_fingerprint():
         _sig(PaymentCollection),
         _sig(TradeModuleData),
         _sig(TradeCompanySummary),
+        _sig(InstallModuleData),
         _sig(OverseasDiff),
         _sig(ShipmentData),
         (date.today() - timedelta(days=1)).isoformat(),
@@ -1322,6 +1323,25 @@ def get_two_year_comparison(include_personal=False):
 
         _inject_trade_company_summary(year_prev, 'prev')
         _inject_trade_company_summary(year_curr, 'curr')
+
+        def _inject_install_module_data(year, suffix):
+            for row in InstallModuleData.query.filter_by(data_year=year).all():
+                tmod = md.resolve_active_module_name(row.module_name or '') or (row.module_name or '')
+                if not tmod or not _is_active_summary_module(tmod):
+                    continue
+                tregion = md.get_module_region(tmod) or _normalize_region('', tmod)
+                if not tregion:
+                    continue
+                d = _ensure(tregion, tmod)
+                if row.sign_amount:
+                    d[f'sign_amount_{suffix}'] += float(row.sign_amount or 0)
+                if row.schedule_amount:
+                    d[f'schedule_amount_{suffix}'] += float(row.schedule_amount or 0)
+                if row.ship_amount:
+                    d[f'ship_amount_{suffix}'] += float(row.ship_amount or 0)
+
+        _inject_install_module_data(year_prev, 'prev')
+        _inject_install_module_data(year_curr, 'curr')
 
     # 大区排序
     region_order = list(md.get_region_order())
