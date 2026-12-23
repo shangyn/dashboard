@@ -15,6 +15,7 @@ from dashboards.contract_completion.constants import (
     ACCESSORY_MODULES,
     ANNUAL_TARGETS,
     CATEGORY_MAP,
+    EIGHT_REGION_ORDER,
     MODULE_REGION,
     PERSON_MAP,
     REGION_DISPLAY,
@@ -46,6 +47,10 @@ _STATIC_ALIASES = {
     '更新改造': '改造',
     '哈萨克斯坦-2/塔吉克斯坦': '塔吉克/哈萨克斯坦-2',
     '泰国-1': '泰国',
+    '乌兹别克斯坦': '乌兹别克斯坦-1',
+    '伊朗+阿曼': '阿曼',
+    '孟加拉-1': '孟加拉',
+    '秘鲁': '秘鲁-1',
 }
 _PERSON_SPLIT = re.compile(r'[／/、,，;；\s]+')
 _PERSON_PLACEHOLDERS = {'', '（空）', '(空)', '空', '无', '待定', '/', '-', '—', '0', '#N/A'}
@@ -244,7 +249,7 @@ def get_active_module_set():
 
 def _load_module_region_map():
     return {
-        item['module_name']: item.get('region', '')
+        item['module_name']: normalize_region(item.get('region') or '')
         for item in get_active_modules()
         if item.get('module_name')
     }
@@ -261,11 +266,15 @@ def get_module_sort_order():
 def get_region_order():
     regions = []
     for item in get_active_modules():
-        region = item.get('region') or ''
+        region = normalize_region(item.get('region') or '')
         if region and region not in regions:
             regions.append(region)
+    if any(region in EIGHT_REGION_ORDER for region in regions):
+        return list(EIGHT_REGION_ORDER)
     if regions:
-        return regions
+        ordered = [region for region in REGION_ORDER if region in regions]
+        extra = [region for region in regions if region not in ordered]
+        return ordered + extra
     return list(REGION_ORDER)
 
 
@@ -274,15 +283,16 @@ def normalize_region(value):
     if not text:
         return ''
     if text in REGION_DISPLAY:
-        return REGION_DISPLAY[text]
+        text = REGION_DISPLAY[text]
+    if text in EIGHT_REGION_ORDER:
+        return text
     if text in REGION_ORDER:
         return text
-    return text
+    return ''
 
 
 def is_valid_region(value):
-    text = normalize_region(value)
-    return bool(text) and text.upper() not in _INVALID_VALUES
+    return bool(normalize_region(value))
 
 
 def is_valid_mapping_value(value):
@@ -442,18 +452,17 @@ def get_module_region(module_name):
     resolved = resolve_active_module_name(module_name)
     region_map = get_module_region_map()
     if resolved and resolved in region_map:
-        return region_map[resolved]
+        return normalize_region(region_map[resolved])
     if not has_module_master():
-        return MODULE_REGION.get(_text(module_name), '')
+        return normalize_region(MODULE_REGION.get(_text(module_name), ''))
     return ''
 
 
 def resolve_region(region, module_name=''):
     normalized = normalize_region(region)
-    regions = get_region_order()
-    if normalized and (normalized in regions or normalized.startswith('大区')):
+    if normalized:
         return normalized
-    return get_module_region(module_name) or normalized
+    return get_module_region(module_name)
 
 
 def clean_person_names(value):
@@ -529,7 +538,13 @@ def is_accessory_module(module_name):
 
 
 def is_renovation_module(module_name):
-    return '改造' in _mapping_base(module_name)
+    base = _mapping_base(module_name)
+    if base == '改造':
+        return True
+    if '改造' not in base:
+        return False
+    resolved = resolve_active_module_name(module_name)
+    return bool(resolved) and _mapping_base(resolved) == '改造'
 
 
 def is_trade_like_module(module_name):

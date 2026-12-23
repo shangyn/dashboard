@@ -15,6 +15,7 @@ from dashboards.contract_completion import master_data as md
 from dashboards.contract_completion.constants import (
     ANNUAL_TARGET_METRIC_KEYS,
     CATEGORY_MAP,
+    EIGHT_REGION_ORDER,
     MODULE_REGION,
     PERSON_MAP,
 )
@@ -339,6 +340,39 @@ def _parse_change_notes(note_texts):
     return {'deleted': deleted, 'renames': renames, 'added': added}
 
 
+def _find_2026_module_col(header):
+    """定位 2026 模块列；优先八大区版，再兼容两大区/12.16 版。"""
+    for exact in ('2026年八大区模块', '2026年对应模块'):
+        for index, value in enumerate(header):
+            if value == exact:
+                return index
+    candidates = []
+    for index, value in enumerate(header):
+        if not value or '2026' not in value or '模块' not in value or '上半年' in value:
+            continue
+        candidates.append((index, value))
+    for index, value in candidates:
+        if '八大区' in value or '对应' in value:
+            return index
+    for index, value in candidates:
+        if '两大区' not in value and '九大区' not in value:
+            return index
+    return candidates[0][0] if candidates else None
+
+
+def _find_2026_region_col(header):
+    """定位 2026 大区列；必须排除含「模块」的表头，避免误取 D 列。"""
+    for exact in ('2026八大区', '2026对应大区', '2026九大区'):
+        for index, value in enumerate(header):
+            if value == exact:
+                return index
+    for index, value in enumerate(header):
+        if not value or '2026' not in value or '大区' not in value or '模块' in value:
+            continue
+        return index
+    return None
+
+
 def _parse_sheet3(ws, active_names):
     header_row, header = _find_header(
         ws,
@@ -349,20 +383,8 @@ def _parse_sheet3(ws, active_names):
         header = [_text(cell) for cell in next(ws.iter_rows(min_row=1, max_row=1, values_only=True))]
 
     country_col = _column_index(header, exact=('国家',), contains=('国家',))
-    module_col = None
-    for index, value in enumerate(header):
-        if '2026' in value and '模块' in value and '上半年' not in value:
-            module_col = index
-            break
-    if module_col is None:
-        module_col = _column_index(header, exact=('2026年对应模块',), contains=('2026', '模块'), exclude=('上半年',))
-    region_col = None
-    for index, value in enumerate(header):
-        if '2026' in value and '大区' in value:
-            region_col = index
-            break
-    if region_col is None:
-        region_col = _column_index(header, exact=('2026对应大区',), contains=('2026', '大区'))
+    module_col = _find_2026_module_col(header)
+    region_col = _find_2026_region_col(header)
     business_col = _column_index(header, exact=('业务', '业务员'), contains=('业务',))
 
     if country_col is None:
@@ -381,16 +403,31 @@ def _parse_sheet3(ws, active_names):
     module_regions = defaultdict(list)
     business_people = set()
     skipped_empty_country = 0
+    no_country_rows = []
+    no_country_seen = set()
+    mapped_modules = set()
 
     for row_index, row in enumerate(ws.iter_rows(min_row=header_row + 1, values_only=True), start=header_row + 1):
         values = list(row)
         country = _text(values[country_col]) if country_col < len(values) else ''
-        if not country or _is_invalid(country):
-            skipped_empty_country += 1
-            continue
-
         raw_module = values[module_col] if module_col < len(values) else ''
         raw_region = values[region_col] if region_col < len(values) else ''
+        if not country or _is_invalid(country):
+            skipped_empty_country += 1
+            if not _is_invalid(raw_module):
+                module = _match_name(raw_module, active_set, active_index)
+                region = md.normalize_region(raw_region) if md.is_valid_region(raw_region) else ''
+                key = (module, region)
+                if module and key not in no_country_seen:
+                    no_country_seen.add(key)
+                    no_country_rows.append({
+                        'country': '-',
+                        'module_name': module,
+                        'region': region or '-',
+                        'row_index': row_index,
+                    })
+            continue
+
         if _is_invalid(raw_module):
             invalid.append((country, _text(raw_module), _text(raw_region), '模块为空/无效', row_index))
             continue
@@ -418,9 +455,11 @@ def _parse_sheet3(ws, active_names):
             'region': region,
             'row_index': row_index,
         })
+        mapped_modules.add(module)
         if region not in module_regions[module]:
             module_regions[module].append(region)
 
+    unmapped_modules = [name for name in active_names if name and name not in mapped_modules]
     return {
         'mappings': mappings,
         'invalid': invalid,
@@ -428,6 +467,8 @@ def _parse_sheet3(ws, active_names):
         'module_regions': module_regions,
         'business_people': business_people,
         'skipped_empty_country': skipped_empty_country,
+        'no_country_rows': no_country_rows,
+        'unmapped_modules': unmapped_modules,
     }
 
 
@@ -771,16 +812,30 @@ def _resolve_module_regions(module_rows, sheet3_module_regions, old_active, reve
     resolved = {}
     for row in module_rows:
         name = row['module_name']
-        regions = sheet3_module_regions.get(name, [])
+        regions = list(dict.fromkeys(sheet3_module_regions.get(name, [])))
+        module_region = row.get('region') or ''
         predecessor = reverse_renames.get(name) or (name if name in old_active else None)
         old_region = old_active.get(predecessor, {}).get('region', '') if predecessor else ''
-        if len(regions) == 1:
+        # 模块自身归属以上传模块表为准；模块表缺失时才用 Sheet3/旧模块兜底。
+        if module_region:
+            region = module_region
+            if len(regions) == 1 and regions[0] != module_region:
+                region_warnings.append((
+                    name, '模块表=%s；Sheet3=%s' % (module_region, regions[0]),
+                    '以模块表大区为准',
+                ))
+            elif len(regions) > 1 and module_region not in regions:
+                region_warnings.append((
+                    name, '模块表=%s；Sheet3=%s' % (module_region, '、'.join(regions)),
+                    '以模块表大区为准',
+                ))
+        elif len(regions) == 1:
             region = regions[0]
         elif len(regions) > 1:
-            region = row.get('region') or old_region or regions[0]
-            region_warnings.append((name, '、'.join(regions), '取模块表/旧模块大区：%s' % region))
+            region = old_region or regions[0]
+            region_warnings.append((name, '、'.join(regions), '模块表无大区，取旧模块/首个大区：%s' % region))
         else:
-            region = row.get('region') or old_region or ''
+            region = old_region or ''
             if not region:
                 region_warnings.append((name, 'Sheet3 无有效大区', '模块表/旧模块也无大区'))
         resolved[name] = region
@@ -915,60 +970,122 @@ def _replace_country_mappings(mapping_rows, now):
     db.session.flush()
 
 
+def _current_country_mapping_lookup(active_region_map):
+    """当前国家映射 → {国家: (活跃模块, 合法大区)}。"""
+    result = {}
+    for item in CountryMapping.query.all():
+        country = _text(item.country)
+        if not country:
+            continue
+        raw_module = _text(item.module_name)
+        module = md.resolve_active_module_name(raw_module) or raw_module
+        if not module or module not in active_region_map:
+            continue
+        region = md.normalize_region(item.region or '') or active_region_map.get(module, '')
+        if not region:
+            continue
+        result[country] = (module, region)
+    return result
+
+
 def _migrate_ledger_and_schedule(migration_map, active_region_map,
                                  schedule_migration_map=None):
-    if schedule_migration_map is None:
-        schedule_migration_map = migration_map
-    ledger_stats = {'mapped_migrated': 0, 'personal_migrated': 0, 'region_synced': 0}
-    rows = LedgerContract.query.filter(
-        db.or_(
-            LedgerContract.mapped_module.isnot(None),
-            LedgerContract.personal_module.isnot(None),
-        )
-    ).all()
+    country_lookup = _current_country_mapping_lookup(active_region_map)
+    ledger_stats = {
+        'total': 0,
+        'mapped_migrated': 0,
+        'personal_migrated': 0,
+        'region_synced': 0,
+        'unmatched_country_rows': 0,
+        'unmatched_cleared': 0,
+        'empty_country_rows': 0,
+        'unmatched_countries': [],
+    }
+    unmatched_countries = set()
+    rows = LedgerContract.query.all()
+    ledger_stats['total'] = len(rows)
     for row in rows:
-        changed_region = False
-        if row.mapped_module:
-            target = migration_map.get(row.mapped_module)
-            if target:
+        if row.source in ('report_a', 'report_b'):
+            # 报表a/b 无国家，按模块改名/当前活跃模块迁移；无数据或停用模块清空归属
+            raw_module = _text(row.mapped_module)
+            target = migration_map.get(raw_module) or md.resolve_active_module_name(raw_module) or raw_module
+            if target and target in active_region_map:
+                region = active_region_map.get(target) or ''
+                if row.mapped_module != target:
+                    ledger_stats['mapped_migrated'] += 1
+                if row.mapped_region != region:
+                    ledger_stats['region_synced'] += 1
                 row.mapped_module = target
-                ledger_stats['mapped_migrated'] += 1
-                changed_region = True
-            active_name = row.mapped_module if row.mapped_module in active_region_map else ''
-            if active_name:
-                region = active_region_map.get(active_name) or ''
-                if region and row.mapped_region != region:
-                    row.mapped_region = region
-                    changed_region = True
-        if row.personal_module:
-            target = migration_map.get(row.personal_module)
-            if target:
-                row.personal_module = target
-                ledger_stats['personal_migrated'] += 1
-                changed_region = True
-            active_name = row.personal_module if row.personal_module in active_region_map else ''
-            if active_name:
-                region = active_region_map.get(active_name) or ''
-                if region and row.personal_region != region:
-                    row.personal_region = region
-                    changed_region = True
-        if changed_region:
-            ledger_stats['region_synced'] += 1
-
-    schedule_stats = {'migrated': 0, 'region_synced': 0}
-    for row in ScheduleTracking.query.all():
-        if not row.mapped_module:
-            continue
-        target = schedule_migration_map.get(row.mapped_module)
-        if target:
-            row.mapped_module = target
-            schedule_stats['migrated'] += 1
-        active_name = row.mapped_module if row.mapped_module in active_region_map else ''
-        if active_name:
-            region = active_region_map.get(active_name) or ''
-            if region and row.mapped_region != region:
                 row.mapped_region = region
+            else:
+                if row.mapped_module or row.mapped_region:
+                    ledger_stats['unmatched_cleared'] += 1
+                row.mapped_module = ''
+                row.mapped_region = ''
+
+            raw_personal = _text(row.personal_module)
+            personal = migration_map.get(raw_personal) or md.resolve_active_module_name(raw_personal) or raw_personal
+            if personal and personal in active_region_map:
+                personal_region = active_region_map.get(personal) or ''
+                if row.personal_module != personal:
+                    ledger_stats['personal_migrated'] += 1
+                row.personal_module = personal
+                row.personal_region = personal_region
+            else:
+                row.personal_module = ''
+                row.personal_region = ''
+            continue
+
+        # 台账：严格按当前国家映射重算模块与大区；未匹配不保留旧归属
+        country = _text(row.country)
+        cm = country_lookup.get(country) if country else None
+        if cm is None:
+            if country:
+                ledger_stats['unmatched_country_rows'] += 1
+                unmatched_countries.add(country)
+            else:
+                ledger_stats['empty_country_rows'] += 1
+            if row.mapped_module or row.mapped_region:
+                ledger_stats['unmatched_cleared'] += 1
+            row.mapped_module = ''
+            row.mapped_region = ''
+            continue
+        module, region = cm
+        if row.mapped_module != module:
+            ledger_stats['mapped_migrated'] += 1
+        if row.mapped_region != region:
+            ledger_stats['region_synced'] += 1
+        row.mapped_module = module
+        row.mapped_region = region
+    ledger_stats['unmatched_countries'] = sorted(unmatched_countries)
+
+    schedule_rows = ScheduleTracking.query.all()
+    schedule_stats = {
+        'total': len(schedule_rows),
+        'country_remapped': 0,
+        'region_synced': 0,
+        'unmatched': 0,
+        'unmatched_projects': [],
+    }
+    unmatched_projects = set()
+    for row in schedule_rows:
+        project_name = _text(row.project_name)
+        cm = country_lookup.get(project_name) if project_name else None
+        if cm is not None:
+            module, region = cm
+            if row.mapped_module != module:
+                schedule_stats['country_remapped'] += 1
+            if row.mapped_region != region:
                 schedule_stats['region_synced'] += 1
+            row.mapped_module = module
+            row.mapped_region = region
+        else:
+            if project_name:
+                unmatched_projects.add(project_name)
+            schedule_stats['unmatched'] += 1
+            row.mapped_module = ''
+            row.mapped_region = ''
+    schedule_stats['unmatched_projects'] = sorted(unmatched_projects)
     db.session.flush()
     return ledger_stats, schedule_stats
 
@@ -976,31 +1093,74 @@ def _migrate_ledger_and_schedule(migration_map, active_region_map,
 def _migrate_ship_tracking(migration_map, active_region_map,
                            plan_migration_map=None, tracking_migration_map=None):
     from ship_tracking.models import PlanItem, TrackingItem
+    from ship_tracking.excel_reader import canonical_ladder
 
-    table_maps = {
-        'st_plan_item': plan_migration_map if plan_migration_map is not None else migration_map,
-        'st_tracking_item': tracking_migration_map if tracking_migration_map is not None else migration_map,
-    }
+    country_lookup = _current_country_mapping_lookup(active_region_map)
+    ladder_country = {}
+    ladder_amount = {}
+    contract_country = {}
+    contract_amount = {}
+    ledger_rows = db.session.query(
+        LedgerContract.ladder_no,
+        LedgerContract.contract_no,
+        LedgerContract.country,
+        LedgerContract.contract_amount_rmb,
+    ).filter(LedgerContract.source == 'ledger').all()
+    for ladder_no, contract_no, country_raw, amount_raw in ledger_rows:
+        country = _text(country_raw)
+        if not country:
+            continue
+        try:
+            amount = float(amount_raw or 0)
+        except (TypeError, ValueError):
+            amount = 0.0
+        key = canonical_ladder(ladder_no or '')
+        if key and (key not in ladder_amount or amount > ladder_amount[key]):
+            ladder_country[key] = country
+            ladder_amount[key] = amount
+        contract_no = _text(contract_no)
+        if contract_no and (contract_no not in contract_amount or amount > contract_amount[contract_no]):
+            contract_country[contract_no] = country
+            contract_amount[contract_no] = amount
+
     stats = {}
     for model, label in ((PlanItem, 'st_plan_item'), (TrackingItem, 'st_tracking_item')):
-        table_map = table_maps[label]
         migrated = 0
         region_synced = 0
+        unmatched = 0
+        unlinked = 0
+        unmatched_countries = set()
         for row in model.query.all():
-            module = _text(row.module_name)
-            if not module:
+            key = canonical_ladder(row.ladder_key or row.ladder_no or '')
+            country = ladder_country.get(key, '')
+            if not country:
+                country = contract_country.get(_text(row.contract_no), '')
+            if not country:
+                unlinked += 1
+                row.module_name = ''
+                row.business_region = ''
                 continue
-            target = table_map.get(module)
-            if target:
-                row.module_name = target
+            cm = country_lookup.get(country)
+            if cm is None:
+                unmatched += 1
+                unmatched_countries.add(country)
+                row.module_name = ''
+                row.business_region = ''
+                continue
+            module, region = cm
+            if row.module_name != module:
                 migrated += 1
-            active_name = row.module_name if row.module_name in active_region_map else ''
-            if active_name:
-                region = active_region_map.get(active_name) or ''
-                if region and row.business_region != region:
-                    row.business_region = region
-                    region_synced += 1
-        stats[label] = {'migrated': migrated, 'region_synced': region_synced}
+            if row.business_region != region:
+                region_synced += 1
+            row.module_name = module
+            row.business_region = region
+        stats[label] = {
+            'country_remapped': migrated,
+            'region_synced': region_synced,
+            'unmatched_country': unmatched,
+            'unlinked': unlinked,
+            'unmatched_countries': sorted(unmatched_countries),
+        }
     db.session.flush()
     return stats
 
@@ -1235,20 +1395,21 @@ def _migrate_trade_company_summary(migration_map, stats):
 
 def _migrate_shipment_data(migration_map, stats):
     result = {'migrated': 0, 'merged': 0}
-    if not migration_map:
-        stats['cc_shipment_data'] = result
-        return
-    candidates = ShipmentData.query.filter(
-        ShipmentData.module_name.in_(list(migration_map.keys()))
-    ).order_by(ShipmentData.id).all()
-    if not candidates:
-        stats['cc_shipment_data'] = result
-        return
-
+    migration_map = migration_map or {}
     pending = []
-    for index, row in enumerate(candidates):
-        pending.append((row, migration_map.get(_text(row.module_name), _text(row.module_name)), row.data_year))
+    for index, row in enumerate(ShipmentData.query.order_by(ShipmentData.id).all()):
+        raw_module = _text(row.module_name)
+        if not raw_module:
+            continue
+        target = migration_map.get(raw_module) or raw_module
+        target = md.resolve_active_module_name(target) or target
+        if target == raw_module:
+            continue
+        pending.append((row, target, row.data_year))
         row.module_name = '__cc_mig_shipment_%s_%s__' % (row.id or index, index)
+    if not pending:
+        stats['cc_shipment_data'] = result
+        return
     db.session.flush()
 
     target_names = {target for _row, target, _year in pending}
@@ -1457,6 +1618,8 @@ def _migrate_annual_targets(module_renames, active_region_map, active_names, sta
             region = active_region_map.get(module, '')
             if region and region not in regions:
                 regions.append(region)
+        if any(region in EIGHT_REGION_ORDER for region in regions):
+            regions = list(EIGHT_REGION_ORDER)
         for region in regions:
             for metric in _METRIC_DB_KEYS:
                 total = 0.0
@@ -1535,17 +1698,33 @@ def _write_report(path, source_path, parsed, old_source, note_changes,
         lines.append('%-28s %-20s %-12s %-18s %s' % ('国家', 'D(2026模块)', 'E(2026大区)', '原因', '行号'))
         for country, raw_module, raw_region, reason, row_index in parsed['invalid']:
             lines.append('%-28s %-20s %-12s %-18s %s' % (country, raw_module, raw_region, reason, row_index))
+    no_country_modules = parsed.get('no_country_modules', [])
+    if no_country_modules:
+        lines.append('')
+        lines.append('[无国家模块，缺失项以 - 展示，无数据不计入统计]')
+        lines.append('%-24s %-10s %s' % ('国家', '大区', '模块'))
+        for item in no_country_modules:
+            lines.append('%-24s %-10s %s' % (
+                item.get('country') or '-', item.get('region') or '-',
+                item.get('module_name') or '-'))
 
     lines.append('')
     lines.append('历史数据迁移：')
     for table, info in migration_stats.items():
         lines.append('  %s：%s' % (table, info))
+    ledger_info = migration_stats.get('cc_ledger_contract') or {}
+    if ledger_info.get('unmatched_countries'):
+        lines.append('  [未匹配国家：保留原始台账，清空旧模块/旧大区，不计入统计]')
+        lines.append('    ' + '、'.join(ledger_info.get('unmatched_countries') or []))
+    schedule_info = migration_stats.get('cc_schedule_tracking') or {}
+    if schedule_info.get('unmatched_projects'):
+        lines.append('  [未匹配工期项目：保留原始行，清空旧模块/旧大区，不计入统计]')
+        lines.append('    ' + '、'.join(schedule_info.get('unmatched_projects') or []))
 
     lines.append('')
-    lines.append('mf_user_scope 保护结果（不整表覆盖、不删除）')
-    lines.append('  总行数：%d，改名迁移：%d，冲突保留旧行：%d'
-                 % (scope_stats.get('total', 0), scope_stats.get('migrated', 0),
-                    len(scope_stats.get('conflicts', []))))
+    lines.append('mf_user_scope 保护结果（本次未修改任何名单数据）')
+    lines.append('  总行数：%d，修改：0，冲突保留旧行：%d'
+                 % (scope_stats.get('total', 0), len(scope_stats.get('conflicts', []))))
     if scope_stats.get('conflicts'):
         lines.append('  [改名后同账号已存在目标模块，保留旧行]')
         for item in scope_stats['conflicts']:
@@ -1588,7 +1767,7 @@ def parse_country_mapping(file_path):
         new_active_names = [row['module_name'] for row in module_rows]
         new_active_set = set(new_active_names)
         note_changes = _parse_change_notes(note_texts)
-        parsed_sheet3 = _parse_sheet3(sheet3_ws, new_active_set)
+        parsed_sheet3 = _parse_sheet3(sheet3_ws, new_active_names)
 
         existing_rows = _load_module_master_rows()
         alias_rows = _load_alias_rows()
@@ -1602,6 +1781,25 @@ def parse_country_mapping(file_path):
         active_region_map, region_warnings = _resolve_module_regions(
             module_rows, parsed_sheet3['module_regions'], old_active, reverse_renames,
         )
+        no_country_map = {}
+        for item in parsed_sheet3.get('no_country_rows', []):
+            module = item.get('module_name') or '-'
+            region = item.get('region') or '-'
+            no_country_map.setdefault((module, region), {
+                'country': '-',
+                'module_name': module,
+                'region': region,
+            })
+        for name in parsed_sheet3.get('unmapped_modules', []):
+            if not name:
+                continue
+            region = active_region_map.get(name) or '-'
+            no_country_map.setdefault((name, region), {
+                'country': '-',
+                'module_name': name,
+                'region': region,
+            })
+        parsed_sheet3['no_country_modules'] = list(no_country_map.values())
 
         now = datetime.now()
         _refresh_module_master(
@@ -1611,6 +1809,8 @@ def parse_country_mapping(file_path):
         )
         _update_aliases(alias_rows, pending_renames, deleted_names, now)
         _replace_country_mappings(parsed_sheet3['mappings'], now)
+        # 迁移函数需要看到本次已刷新的模块主数据/别名
+        md.clear_master_data_cache()
 
         pending_migration_map, migration_conflicts = _build_migration_map(
             pending_renames, alias_rows, new_active_names,
@@ -1695,12 +1895,14 @@ def parse_country_mapping(file_path):
         if migration_conflicts:
             migration_stats['migration_conflicts'] = migration_conflicts
 
-        known_people = set(module_people) | set(parsed_sheet3['business_people'])
-        scope_stats = {}
-        _migrate_user_scope(
-            table_maps.get('mf_user_scope', migration_map),
-            active_region_map, known_people, scope_stats,
-        )
+        # 名单管理按业务口径保持原样：只读统计，不迁移、不覆盖、不删除
+        from monthly_forecast.models import UserScope
+        scope_stats = {
+            'total': UserScope.query.count(),
+            'migrated': 0,
+            'conflicts': [],
+            'protected': True,
+        }
         _migrate_annual_targets(
             table_maps.get('cc_annual_target', migration_map),
             active_region_map, new_active_names, migration_stats,
@@ -1740,6 +1942,12 @@ def parse_country_mapping(file_path):
             '导入 %d 条国家映射' % len(parsed_sheet3['mappings']),
             '活跃模块 %d 个' % len(new_active_names),
         ]
+        no_country_count = len(parsed_sheet3.get('no_country_modules', []))
+        if no_country_count:
+            parts.append('无国家模块 %d 个' % no_country_count)
+        ledger_unmatched = migration_stats.get('cc_ledger_contract', {}).get('unmatched_countries', [])
+        if ledger_unmatched:
+            parts.append('未匹配国家 %d 个' % len(ledger_unmatched))
         if pending_renames:
             parts.append('应用改名 %d 个' % len(pending_renames))
         if repaired_modules:
@@ -1763,6 +1971,9 @@ def parse_country_mapping(file_path):
             'invalid': len(parsed_sheet3['invalid']),
             'scope_migrated': scope_stats.get('migrated', 0),
             'scope_conflicts': len(scope_stats.get('conflicts', [])),
+            'scope_modified': False,
+            'no_country_modules': no_country_count,
+            'unmatched_countries': ledger_unmatched,
         }
     except Exception as exc:
         db.session.rollback()

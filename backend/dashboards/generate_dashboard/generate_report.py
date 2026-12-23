@@ -56,14 +56,35 @@ FMT_RATIO = "0.00%;-0.00%;0"             # 完成比: 0→0, 0.05→5.00%
 # 工具函数
 # ============================================================
 def find_file(directory, keywords):
-    """在目录中找包含任意关键词的xlsx文件（排除临时文件）"""
-    files = [f for f in os.listdir(directory)
-             if f.endswith(".xlsx") and not f.startswith("~$")]
-    for f in files:
-        for kw in keywords:
-            if kw in f:
-                return os.path.join(directory, f)
-    return None
+    """在目录中找包含任意关键词的xlsx文件（排除临时文件）；多个命中取最新"""
+    matched = []
+    for f in os.listdir(directory):
+        if f.startswith("~$") or not f.endswith(".xlsx"):
+            continue
+        if not any(kw in f for kw in keywords):
+            continue
+        path = os.path.join(directory, f)
+        try:
+            matched.append((os.path.getmtime(path), path))
+        except OSError:
+            continue
+    if not matched:
+        return None
+    return max(matched)[1]
+
+
+def find_mapping_file(directory):
+    """在当前目录中选择当前主数据版本的「国家-市场-业务员」映射表"""
+    from dashboards.contract_completion.mapping_files import select_mapping_file
+
+    candidates = []
+    for f in os.listdir(directory):
+        if f.startswith("~$") or not f.lower().endswith((".xlsx", ".xls")):
+            continue
+        if not all(kw in f for kw in MAPPING_KW):
+            continue
+        candidates.append(os.path.join(directory, f))
+    return select_mapping_file(candidates)
 
 
 def find_columns_by_header(ws, header_map, search_rows=5):
@@ -145,8 +166,8 @@ def build_mapping(wb):
 
     header_map = {
         "country": ["国家"],
-        "module": ["2026年对应模块", "对应模块"],
-        "region": ["2026对应大区", "2026九大区"],
+        "module": ["2026年八大区模块", "2026年对应模块", "对应模块"],
+        "region": ["2026八大区", "2026对应大区", "2026九大区"],
     }
     cols = find_columns_by_header(ws, header_map)
     print(f"[映射] 列定位: country={cols.get('country')}, module={cols.get('module')}, region={cols.get('region')}")
@@ -228,7 +249,7 @@ def build_mapping(wb):
             key=lambda m: (trade_index.get(m, 999), m),
         )
         modules = normal + trade
-        if modules:
+        if modules or (has_master and region in region_order):
             region_modules[region] = modules
 
     if skipped_modules:
@@ -330,15 +351,14 @@ def process_ledger(wb, country_to_module, target_month):
         prod_date = str(row[cols["prod_date"] - 1]).strip() if row[cols["prod_date"] - 1] else ""
         ship_date = str(row[cols["ship_date"] - 1]).strip() if row[cols["ship_date"] - 1] else ""
 
-        # 产品型号含“改造” → 归属当前活跃改造模块
+        # 先确认国家在新映射中，再处理产品型号含“改造”的归属
+        module = country_to_module.get(country)
+        if not module:
+            unmatched.add(country)
+            continue
         renovation = md.get_renovation_module()
         if renovation and "改造" in et:
             module = renovation
-        else:
-            module = country_to_module.get(country)
-            if not module:
-                unmatched.add(country)
-                continue
         module = _resolve_module_name(module)
 
         if sign_date.startswith(target_month):
@@ -361,6 +381,7 @@ def process_ledger(wb, country_to_module, target_month):
 def _build_region_modules():
     """按当前动态主数据构建 {大区: [模块]}，商贸/配件/改造排在各自大区末尾。"""
     region_order = list(md.get_region_order())
+    has_master = md.has_module_master()
     trade_order = list(md.get_trade_modules_order())
     trade_index = {name: index for index, name in enumerate(trade_order)}
     normal = OrderedDict((region, []) for region in region_order)
@@ -386,7 +407,7 @@ def _build_region_modules():
             trade.get(region, []),
             key=lambda name: (trade_index.get(name, 999), name),
         )
-        if modules:
+        if modules or (has_master and region in region_order):
             result[region] = modules
     return result
 
@@ -538,7 +559,7 @@ def main():
 
     # 匹配文件
     ledger_path = args.ledger or find_file(source_dir, LEDGER_KW)
-    mapping_path = args.mapping or find_file(source_dir, MAPPING_KW)
+    mapping_path = args.mapping or find_mapping_file(source_dir)
     forecast_path = args.forecast or find_file(source_dir, FORECAST_KW)
     template_path = args.template or os.path.join(source_dir, TEMPLATE_NAME)
 

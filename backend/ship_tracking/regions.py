@@ -4,18 +4,19 @@
 规则：
 1. 梯号在台账（source='ledger'）中有国家，且 cc_country_mapping 命中该国家
    → 使用映射表的 region；
-2. 台账无该梯号 / 无国家 / 映射未命中 → 回退到动态主数据的模块所属大区；
-3. 模块也不在主数据 → 空字符串。
+2. 台账有国家但映射未命中 → 空字符串，不再回退旧模块归属；
+3. 台账无该梯号 / 无国家 → 回退到动态主数据的模块所属大区；模块也不在主数据 → 空字符串。
 
 结果只在查询时计算并返回给前端，不写入 st_tracking_item，也不改任何表结构。
 """
 from sqlalchemy import bindparam, text
 
 from dashboards.contract_completion import master_data as md
+from dashboards.contract_completion.constants import EIGHT_REGION_ORDER, REGION_ORDER
 from models import db
 from ship_tracking.excel_reader import canonical_ladder, normalize_text
 
-REGION_VALUES = ('大区1', '大区2')
+REGION_VALUES = tuple(dict.fromkeys(list(EIGHT_REGION_ORDER) + list(REGION_ORDER)))
 
 
 def _country_key(value):
@@ -85,7 +86,7 @@ def _load_country_regions():
 
 
 def build_region_map(tracking_rows):
-    """返回 {ladder_key: {'region': '大区1'/'大区2'/'', 'region_source': ...}}。"""
+    """返回 {ladder_key: {'region': 当前大区名或 '', 'region_source': ...}}。"""
     rows = list(tracking_rows or [])
     if not rows:
         return {}
@@ -95,9 +96,10 @@ def build_region_map(tracking_rows):
     for row in rows:
         ladder = canonical_ladder(row.ladder_key)
         country = countries.get(ladder, '')
-        region = country_regions.get(_country_key(country), '') if country else ''
-        source = 'country' if region else ''
-        if not region:
+        if country:
+            region = country_regions.get(_country_key(country), '')
+            source = 'country' if region else 'none'
+        else:
             region = region_of_module(row.module_name)
             source = 'module' if region else 'none'
         result[row.ladder_key] = {'region': region, 'region_source': source}

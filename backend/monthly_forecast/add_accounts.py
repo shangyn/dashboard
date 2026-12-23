@@ -153,12 +153,10 @@ def main():
             log('模块来源表：%s' % os.path.basename(info['path']))
 
         if args.only_mapping_sheet:
-            sheet_names = set()
-            sheets = mapping._load_sheet_rows(mapping.latest_mapping_file())
-            for sheet_name in mapping.AUTHORITATIVE_SHEET_ALIASES:
-                for row in sheets.get(sheet_name, [])[1:]:
-                    for person in mapping.clean_person(row[2] if len(row) > 2 else ''):
-                        sheet_names.add(person)
+            sheet_path = mapping.latest_mapping_file()
+            sheet_names = mapping.authoritative_persons(sheet_path) if sheet_path else set()
+            if not sheet_names:
+                sheet_names = set(person2modules)
             before = len(rows)
             rows = [x for x in rows if x[1] in sheet_names]
             log('只保留「%s」里的人：%d → %d 条' % (AUTHORITATIVE_SHEET, before, len(rows)))

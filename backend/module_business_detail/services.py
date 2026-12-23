@@ -163,15 +163,16 @@ def _annual_payment_contract_map(module_map):
     for contract in contracts:
         if not contract.contract_no or not contract.country:
             continue
+        mapped = module_map.get(contract.country)
+        if not mapped:
+            continue
         if contract.product_type and '改造' in str(contract.product_type):
             if renovation:
                 contract_modules[contract.contract_no] = renovation
         else:
-            module = module_map.get(contract.country)
-            if module:
-                resolved = md.resolve_active_module_name(module) or module
-                if md.is_active_module(resolved):
-                    contract_modules[contract.contract_no] = resolved
+            resolved = md.resolve_active_module_name(mapped) or mapped
+            if md.is_active_module(resolved):
+                contract_modules[contract.contract_no] = resolved
     for contract_no, raw_module in AZT_MODULE_MAP.items():
         resolved = md.resolve_active_module_name(raw_module) or raw_module
         if md.is_active_module(resolved):
@@ -476,6 +477,7 @@ def _build_payment_rows(user, month=None, year=None, module=None, include_unmatc
         elif scoped or not include_unmatched:
             continue
         contract = contract_detail.get(payment.contract_no or '')
+        region = md.get_module_region(owner) if owner else ''
         result.append({
             'module_name': owner or '未匹配',
             'contract_no': payment.contract_no or '',
@@ -488,7 +490,7 @@ def _build_payment_rows(user, month=None, year=None, module=None, include_unmatc
             'payment_amount_wan': round((payment.payment_amount_rmb or 0) / 10000.0, 2),
             'node_type': payment.node_type or '',
             'payment_method': payment.payment_method or '',
-            'region': payment.region or '',
+            'region': region,
             'remark': payment.remark or '',
         })
     result.sort(key=lambda row: (row.get('payment_date') or '', row.get('contract_no') or ''), reverse=True)

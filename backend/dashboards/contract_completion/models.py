@@ -67,7 +67,7 @@ class CountryMapping(db.Model):
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)
     country = db.Column(db.String(100), unique=True, index=True)          # 国家
     module_name = db.Column(db.String(100))                                # 模块
-    region = db.Column(db.String(50))                                      # 大区（大区1 / 大区2）
+    region = db.Column(db.String(50))                                      # 大区（当前八大区，历史数据兼容两大区）
     module_manager = db.Column(db.String(50))                              # 模块经理
     salesperson = db.Column(db.String(50))                                 # 业务负责人
     uploaded_at = db.Column(db.DateTime, default=datetime.now)

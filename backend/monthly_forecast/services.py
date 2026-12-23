@@ -93,13 +93,16 @@ def load_module_map():
 
 
 def resolve_module(contract, module_map):
-    """合同归属模块：严格按国家映射，国家未命中再退回 mapped_module。
+    """合同归属模块：有国家时严格按国家映射，无国家（报表a/b）才退回 mapped_module。
 
     改造梯不再强制归入「改造」模块，与普通梯号同口径；
     按业务确认，不按台账业务员姓名归属。
     """
-    module = module_map.get(contract.country or '')
-    if module:
+    country = (contract.country or '').strip()
+    if country:
+        module = module_map.get(country)
+        if not module:
+            return ''
         return md.resolve_active_module_name(module) or module
     raw = contract.mapped_module or ''
     if raw:

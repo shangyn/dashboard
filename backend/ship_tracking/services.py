@@ -571,29 +571,12 @@ def add_weekly_ladder(user, payload):
         raise ValueError('该梯号台账已作废，不能加入发货明细')
 
     module_map = load_module_map()
-    raw_candidates = [
-        module_map.get(contract.country or ''),
-        contract.mapped_module,
-        contract.personal_module,
-        md.get_renovation_module() if contract.product_type and '改造' in str(contract.product_type) else '',
-    ]
-    owner = ''
-    for raw_value in raw_candidates:
-        candidate = normalize_text(raw_value)
-        if not candidate:
-            continue
-        resolved = md.resolve_active_module_name(candidate)
-        if resolved:
-            owner = resolved
-            break
+    country = normalize_text(contract.country)
+    raw_module = module_map.get(country) if country else ''
+    owner = md.resolve_active_module_name(raw_module) if raw_module else ''
     if not owner:
-        for raw_value in raw_candidates:
-            candidate = normalize_text(raw_value)
-            if candidate:
-                owner = candidate
-                break
-    if not owner:
-        raise ValueError('台账未解析出模块，无法判断填报范围')
+        raise ValueError('台账国家未匹配当前国家映射，无法判断填报范围')
+    region = md.normalize_region(md.get_module_region(owner))
     if owner not in modules:
         raise ValueError('该梯号台账归属模块「%s」，不在你的填报范围' % owner)
     requested = normalize_text(payload.get('module_name'))
@@ -626,9 +609,11 @@ def add_weekly_ladder(user, payload):
         row.plan_removed_at = None
         row.plan_month = default_month()
         row.payment_ratio = contract.payment_ratio
+        row.module_name = owner
+        row.business_region = region
         _audit(user, 'weekly', 'manual_add', key,
                old_values={'plan_status': 'removed'},
-               new_values={'plan_status': 'active', 'module_name': row.module_name or owner,
+               new_values={'plan_status': 'active', 'module_name': owner,
                            'source': '手工新增'})
         try:
             db.session.commit()
@@ -647,7 +632,7 @@ def add_weekly_ladder(user, payload):
         ladder_no=contract.ladder_no or ladder_input,
         module_name=owner,
         project_name=contract.project_name or '',
-        business_region=contract.business_region or '',
+        business_region=region,
         salesperson=contract.salesperson or '',
         unit_count=float(contract.unit_count or 1),
         amount_rmb=float(contract.contract_amount_rmb or 0),

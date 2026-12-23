@@ -13,7 +13,7 @@
     <el-table-column v-if="selectable" type="selection" width="46" />
     <el-table-column prop="module_name" label="模块" width="110" show-overflow-tooltip />
     <el-table-column label="大区" width="76" align="center">
-      <template #default="{ row }">{{ row.region || '—' }}</template>
+      <template #default="{ row }">{{ row.region || '-' }}</template>
     </el-table-column>
     <el-table-column prop="ladder_no" label="梯号" width="165" />
     <el-table-column v-if="optionalColumns.includes('source')" label="数据来源" width="140" align="center">

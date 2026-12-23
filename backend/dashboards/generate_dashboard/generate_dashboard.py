@@ -99,31 +99,28 @@ def read_dashboard_data(excel_path, workbook=None):
     for sr in subtotal_rows:
         region_name = str(ws.cell(row=sr, column=1).value or "").strip()
         module_values = {m["id"]: {"fc": 0.0, "ac": 0.0} for m in METRICS}
-        has_modules = False
         for mr in range(prev_subtotal + 1, sr):
             a_val = str(ws.cell(row=mr, column=1).value or "").strip()
             b_val = str(ws.cell(row=mr, column=2).value or "").strip()
             if not a_val or not b_val:
                 continue
-            has_modules = True
             for m in METRICS:
                 fc_val = safe_num(ws.cell(row=mr, column=column_index_from_string(m["fc_col"])).value)
                 ac_val = safe_num(ws.cell(row=mr, column=column_index_from_string(m["ac_col"])).value)
                 module_values[m["id"]]["fc"] += fc_val
                 module_values[m["id"]]["ac"] += ac_val
 
-        if has_modules:
-            entry = {"name": region_name}
-            for m in METRICS:
-                fc = module_values[m["id"]]["fc"]
-                ac = module_values[m["id"]]["ac"]
-                ratio = ac / fc if fc != 0 else (0 if ac == 0 else 1)
-                entry[m["id"]] = {
-                    "fc": round(fc, 0),
-                    "ac": round(ac, 0),
-                    "ratio": round(ratio, 4),
-                }
-            region_data.append(entry)
+        entry = {"name": region_name}
+        for m in METRICS:
+            fc = module_values[m["id"]]["fc"]
+            ac = module_values[m["id"]]["ac"]
+            ratio = ac / fc if fc != 0 else (0 if ac == 0 else 1)
+            entry[m["id"]] = {
+                "fc": round(fc, 0),
+                "ac": round(ac, 0),
+                "ratio": round(ratio, 4),
+            }
+        region_data.append(entry)
 
         prev_subtotal = sr
 

@@ -4,6 +4,7 @@
 指标计算、数据聚合、未匹配检测
 """
 import os
+from collections import OrderedDict
 from datetime import date, datetime, timedelta
 from flask import current_app
 from sqlalchemy import func, or_
@@ -247,6 +248,20 @@ def _compute_aggregations(year, mapping, unmatched_list):
     def _init_metrics():
         return {m['id']: 0.0 for m in METRIC_CONFIG}
 
+    # 预填充当前活跃模块，保证无合同/无国家绑定的模块也能展示，但不产生统计值
+    for item in md.get_active_modules():
+        module = item.get('module_name') or ''
+        if not module or not _is_active_summary_module(module):
+            continue
+        region = _normalize_region(item.get('region') or '', module)
+        if not region:
+            continue
+        module_data.setdefault((region, module), {
+            'region': region, 'module': module,
+            'manager': item.get('owner') or '',
+            'prev_schedule_not_shipped': 0, **_init_metrics(),
+        })
+
     contracts = LedgerContract.query.filter(
         or_(LedgerContract.product_status == None, LedgerContract.product_status != '已作废')
     ).all()
@@ -421,77 +436,62 @@ def _build_region_summary(region_data, targets, year):
 def _build_module_detail(module_data, targets, region_filter):
     """构建模块明细数据（按大区分组，含小计行）"""
     result = []
-    current_region = None
-    subtotal = {m['id']: {'target': 0.0, 'actual': 0.0} for m in METRIC_CONFIG}
-    prev_shipped_total = 0
-
     region_order = md.get_region_order()
     module_order = md.get_module_sort_order()
-    sorted_modules = sorted(module_data.values(), key=lambda x: (
-        region_order.index(x['region']) if x['region'] in region_order else 99,
-        module_order.get(x['module'], 9999),
-        x['module']
-    ))
-
-    for item in sorted_modules:
+    modules_by_region = {}
+    for item in module_data.values():
         if not _is_active_summary_module(item['module']):
+            continue
+        if not item.get('region'):
             continue
         if region_filter and item['region'] != region_filter:
             continue
+        modules_by_region.setdefault(item['region'], []).append(item)
 
-        if item['region'] != current_region:
-            # 输出上一大区小计
-            if current_region:
-                st_entry = {
-                    'type': 'subtotal', 'row_type': 'subtotal',
-                    'region': current_region, 'module_name': f'{current_region}合计',
-                    'metrics': {}, 'prev_schedule_not_shipped': prev_shipped_total,
-                }
-                for m in METRIC_CONFIG:
-                    mk = m['id']
-                    st = subtotal[mk]
-                    st_entry['metrics'][mk] = {
-                        'target': round(st['target'], 2),
-                        'actual': round(st['actual'], 2),
-                        'ratio': _safe_ratio(st['actual'], st['target']),
-                    }
-                result.append(st_entry)
+    ordered_regions = [
+        region for region in region_order
+        if not region_filter or region == region_filter
+    ]
+    for region in sorted(modules_by_region):
+        if region not in ordered_regions:
+            ordered_regions.append(region)
 
-            current_region = item['region']
-            subtotal = {m['id']: {'target': 0.0, 'actual': 0.0} for m in METRIC_CONFIG}
-            prev_shipped_total = 0
+    for region in ordered_regions:
+        items = sorted(modules_by_region.get(region, []), key=lambda x: (
+            module_order.get(x['module'], 9999),
+            x['module'],
+        ))
+        subtotal = {m['id']: {'target': 0.0, 'actual': 0.0} for m in METRIC_CONFIG}
+        prev_shipped_total = 0
 
-        tk = {(item['region'], item['module'], mk): targets.get((item['region'], item['module'], mk), 0)
-              for mk in [m['id'] for m in METRIC_CONFIG]}
+        for item in items:
+            entry = {
+                'type': 'module', 'row_type': 'data',
+                'region': region, 'module_name': item['module'],
+                'module_manager': item.get('manager', ''),
+                'prev_schedule_not_shipped': item.get('prev_schedule_not_shipped', 0),
+                'metrics': {},
+            }
+            for m in METRIC_CONFIG:
+                mk = m['id']
+                # 指标（cc_annual_target）金额单位即为万元；实际值由元转万元
+                t_val = _norm_target(targets.get((region, item['module'], mk), 0), m['type'])
+                a_val = item.get(mk, 0)
+                if m['type'] == 'amount':
+                    a_val = _to_wan(a_val)
+                else:
+                    a_val = round(a_val, 0)
+                ratio = _safe_ratio(a_val, t_val)
+                entry['metrics'][mk] = {'target': t_val, 'actual': a_val, 'ratio': ratio}
+                subtotal[mk]['target'] += t_val
+                subtotal[mk]['actual'] += a_val
+            prev_shipped_total += item.get('prev_schedule_not_shipped', 0)
+            result.append(entry)
 
-        entry = {
-            'type': 'module', 'row_type': 'data',
-            'region': item['region'], 'module_name': item['module'],
-            'module_manager': item.get('manager', ''),
-            'prev_schedule_not_shipped': item.get('prev_schedule_not_shipped', 0),
-            'metrics': {},
-        }
-        for m in METRIC_CONFIG:
-            mk = m['id']
-            # 指标（cc_annual_target）金额单位即为万元；实际值由元转万元
-            t_val = _norm_target(targets.get((item['region'], item['module'], mk), 0), m['type'])
-            a_val = item.get(mk, 0)
-            if m['type'] == 'amount':
-                a_val = _to_wan(a_val)
-            else:
-                a_val = round(a_val, 0)
-            ratio = _safe_ratio(a_val, t_val)
-            entry['metrics'][mk] = {'target': t_val, 'actual': a_val, 'ratio': ratio}
-            subtotal[mk]['target'] += t_val
-            subtotal[mk]['actual'] += a_val
-        prev_shipped_total += item.get('prev_schedule_not_shipped', 0)
-        result.append(entry)
-
-    # 最后一个大区的小计
-    if current_region:
+        # 无模块的合法大区也输出 0 值小计行，保证八大区顺序完整
         st_entry = {
             'type': 'subtotal', 'row_type': 'subtotal',
-            'region': current_region, 'module_name': f'{current_region}合计',
+            'region': region, 'module_name': f'{region}合计',
             'metrics': {}, 'prev_schedule_not_shipped': prev_shipped_total,
         }
         for m in METRIC_CONFIG:
@@ -814,6 +814,8 @@ def get_two_year_comparison(include_personal=False):
             target_module = cm.get('module') or ''
             if not target_module or target_module == renovation_module:
                 continue
+            if '改造' in target_module and not md.is_renovation_module(target_module):
+                continue
             if not _is_active_summary_module(target_module):
                 continue
             target_region = _normalize_region(cm.get('region') or '', target_module)
@@ -826,18 +828,20 @@ def get_two_year_comparison(include_personal=False):
         LedgerContract.contract_no, LedgerContract.country, LedgerContract.product_type
     ).all():
         if contract_no and country:
-            # 改造梯回款归入「改造」模块所属大区（与签约/排产/发货逻辑一致）
-            if product_type and '改造' in str(product_type):
-                if renovation_module:
-                    contract_map[contract_no] = (
-                        _normalize_region('', renovation_module), renovation_module)
-                    if include_personal:
-                        target = renovation_target_by_country.get(country)
-                        if target:
-                            renovation_target_by_contract[contract_no] = target
+            cm = mapping.get(country)
+            if not cm:
+                continue
+            # 先确认国家在新映射中，再让真实改造梯回款归入「改造」模块
+            if product_type and '改造' in str(product_type) and renovation_module:
+                renovation_region = _normalize_region('', renovation_module)
+                if renovation_region:
+                    contract_map[contract_no] = (renovation_region, renovation_module)
+                if include_personal:
+                    target = renovation_target_by_country.get(country)
+                    if target:
+                        renovation_target_by_contract[contract_no] = target
             else:
-                cm = mapping.get(country)
-                if cm and _is_active_summary_module(cm['module']):
+                if cm['region'] and _is_active_summary_module(cm['module']):
                     contract_map[contract_no] = (cm['region'], cm['module'])
 
     # 补充 AZT 合同映射（这些合同台账中不存在，通过固定映射归入模块）
@@ -875,6 +879,17 @@ def get_two_year_comparison(include_personal=False):
 
     # 预填充：映射表中的所有模块（即使无数据也展示）
     seen_modules = set()
+    for item in md.get_active_modules():
+        module = item.get('module_name') or ''
+        if not module or not _is_active_summary_module(module):
+            continue
+        region = _normalize_region(item.get('region') or '', module)
+        if not region:
+            continue
+        key = (region, module)
+        if key not in seen_modules:
+            seen_modules.add(key)
+            agg[key] = _new_entry(region, module)
     for cm in mapping.values():
         r, m = cm['region'], cm['module']
         if not r or not m or not _is_active_summary_module(m):
@@ -937,20 +952,19 @@ def get_two_year_comparison(include_personal=False):
             if not _is_active_summary_module(module):
                 continue
             region = _normalize_region(mapped_region or '', module)
-        elif product_type and '改造' in str(product_type):
-            # 真实改造梯优先按产品型号归入「改造」，不要求国家先在映射表里
-            module = renovation_module
-            if not module:
-                continue
-            region = _normalize_region('', module)
-        elif country and country in mapping:
-            cm = mapping[country]
-            region = cm['region']
-            module = cm['module']
-            if not _is_active_summary_module(module):
-                continue
         else:
-            continue  # 未匹配的跳过
+            if not country or country not in mapping:
+                continue
+            cm = mapping[country]
+            if product_type and '改造' in str(product_type) and renovation_module:
+                # 真实改造梯按产品型号归入「改造」，但国家必须先命中映射
+                module = renovation_module
+                region = _normalize_region('', module)
+            else:
+                region = cm['region']
+                module = cm['module']
+                if not _is_active_summary_module(module):
+                    continue
 
         if not region or not module:
             continue
@@ -1321,32 +1335,31 @@ def get_two_year_comparison(include_personal=False):
         x[1]['module']
     ))
 
-    # 按大区分组构建行
-    current_region = None
-    subtotals = {}
-
+    # 按大区分组构建行；合法的空大区也保留 0 值小计行
+    entries_by_region = OrderedDict()
     for key, d in normal_entries:
         region, module = key
+        entries_by_region.setdefault(region, []).append((key, d))
 
-        if region != current_region:
-            # 输出上一大区小计
-            if current_region and current_region in subtotals:
-                rows.append(_make_row('subtotal', current_region,
-                                      f'{current_region}合计', subtotals[current_region]))
-            current_region = region
-            subtotals[region] = {k: 0 for k in d}
+    ordered_regions = list(region_order)
+    for region in entries_by_region:
+        if region not in ordered_regions:
+            ordered_regions.append(region)
 
-        # 累加到小计
-        for k in d:
-            if isinstance(d[k], (int, float)):
-                subtotals[region][k] += d[k]
+    for region in ordered_regions:
+        region_entries = entries_by_region.get(region, [])
+        if not region_entries:
+            rows.append(_make_row('subtotal', region, f'{region}合计',
+                                  _new_entry(region, '')))
+            continue
 
-        rows.append(_make_row('data', region, module, d))
-
-    # 最后一个大区小计
-    if current_region and current_region in subtotals:
-        rows.append(_make_row('subtotal', current_region,
-                              f'{current_region}合计', subtotals[current_region]))
+        subtotal = {k: 0 for k in region_entries[0][1]}
+        for (r, module), d in region_entries:
+            for k in d:
+                if isinstance(d[k], (int, float)):
+                    subtotal[k] += d[k]
+            rows.append(_make_row('data', r, module, d))
+        rows.append(_make_row('subtotal', region, f'{region}合计', subtotal))
 
 
     # ── 国际总计（聚合原始数据，避免万元重复转换） ──

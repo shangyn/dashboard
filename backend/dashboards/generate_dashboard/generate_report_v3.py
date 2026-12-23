@@ -210,26 +210,25 @@ def build_stats_from_db(target_month):
         if c.product_status and str(c.product_status).strip() == '已作废':
             continue
 
-        # 确定模块名
+        # 确定模块名：有国家时必须以当前国家映射为准，未命中不计入
         module_name = None
         country = c.country or ""
-
-        # 产品型号含“改造” → 归属当前活跃改造模块（与旧流程/两年对比口径一致）
-        if renovation and c.product_type and '改造' in str(c.product_type):
-            module_name = renovation
+        if c.source in ('report_a', 'report_b'):
+            module_name = c.mapped_module or ''
         else:
-            # 先看映射表
-            if country in mapping:
-                module_name = mapping[country].module_name
-            # 再看 mapped_module（已在导入时填充的）
-            if not module_name and c.mapped_module:
-                module_name = c.mapped_module
-            # 商贸配件来源
-            if c.source in ('report_a', 'report_b') and c.mapped_module:
-                module_name = c.mapped_module
+            cm = mapping.get(country) if country else None
+            if cm is None:
+                continue
+            if renovation and c.product_type and '改造' in str(c.product_type):
+                module_name = renovation
+            else:
+                module_name = cm.module_name
         if not module_name:
             continue
-        module_name = _normalize_module_name(module_name)
+        resolved_module = md.resolve_active_module_name(module_name)
+        if md.has_module_master() and not resolved_module:
+            continue
+        module_name = resolved_module or _normalize_module_name(module_name)
 
         # 签单
         if c.sign_date and str(c.sign_date).startswith(month_prefix):
@@ -306,7 +305,7 @@ def build_region_modules_from_db():
             key=lambda m: (trade_index.get(m, 999), m),
         )
         modules = normal + trade
-        if modules:
+        if modules or (has_master and region in region_order):
             region_modules[region] = modules
 
     print(f"[V3] 映射表加载完成: {len(region_modules)} 个大区, {sum(len(v) for v in region_modules.values())} 个模块")

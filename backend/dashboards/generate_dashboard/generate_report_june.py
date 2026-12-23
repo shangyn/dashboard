@@ -24,7 +24,7 @@ from openpyxl.styles import PatternFill
 
 # ---- 复用 generate_report 的核心函数（不修改原文件）----
 from generate_report import (
-    find_file, safe_float, find_columns_by_header,
+    find_file, find_mapping_file, safe_float, find_columns_by_header,
     build_mapping, process_ledger,
     recalc_with_excel,
     LEDGER_KW, MAPPING_KW, TEMPLATE_NAME, MAPPING_SHEET,
@@ -158,7 +158,11 @@ def fill_template_dynamic(template_path, forecast, stats, region_modules,
     grand_totals = {}  # 全国贸合计：累计各大区合计
 
     all_filled_modules = set()  # 追踪已输出的模块，用于日志
-    region_order = list(md.get_region_order())
+    has_master = md.has_module_master()
+    region_order = [
+        region for region in md.get_region_order()
+        if has_master or region_modules.get(region)
+    ]
     for region in region_modules:
         if region not in region_order:
             region_order.append(region)
@@ -166,8 +170,7 @@ def fill_template_dynamic(template_path, forecast, stats, region_modules,
     for region in region_order:
         modules = region_modules.get(region, [])
         if not modules:
-            print(f"  [跳过] 大区 [{region}] 无模块数据")
-            continue
+            print(f"  [空大区] 大区 [{region}] 无模块数据，输出 0 值小计")
 
         region_start_row = current_row
         region_totals = {}  # 当前大区各列合计（完成比列除外）
@@ -359,12 +362,20 @@ def find_file_all(directory, keywords):
     因为预算表含"市场"关键词，会干扰 generate_report.find_file 的"任意关键词匹配"逻辑，
     所以映射文件搜索需要此严格匹配。
     """
-    files = [f for f in os.listdir(directory)
-             if f.endswith(".xlsx") and not f.startswith("~$")]
-    for f in files:
-        if all(kw in f for kw in keywords):
-            return os.path.join(directory, f)
-    return None
+    matched = []
+    for f in os.listdir(directory):
+        if f.startswith("~$") or not f.endswith(".xlsx"):
+            continue
+        if not all(kw in f for kw in keywords):
+            continue
+        path = os.path.join(directory, f)
+        try:
+            matched.append((os.path.getmtime(path), path))
+        except OSError:
+            continue
+    if not matched:
+        return None
+    return max(matched)[1]
 
 
 # ============================================================
@@ -476,7 +487,7 @@ def generate_june_report(target_month, work_dir, source_dir):
     # 匹配数据源文件
     # 注意：映射文件用 find_file_all，避免预算表（含"市场"）干扰 find_file 的任意关键词匹配
     ledger_path = find_file(source_dir, LEDGER_KW)
-    mapping_path = find_file_all(source_dir, MAPPING_KW)
+    mapping_path = find_mapping_file(source_dir)
     template_path = os.path.join(source_dir, TEMPLATE_NAME)
 
     for name, path in [("台账", ledger_path), ("映射", mapping_path), ("模板", template_path)]:

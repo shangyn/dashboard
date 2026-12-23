@@ -1080,7 +1080,7 @@ const modules = ref([])
 const months = ref([])
 const regionOptions = computed(() => {
   const list = props.context.regions || []
-  return list.length ? list : ['大区1', '大区2']
+  return list.length ? list : []
 })
 const summary = ref({})
 const selectedRows = ref([])

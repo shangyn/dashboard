@@ -28,7 +28,7 @@
             :style="row.is_total ? { background: '#B4C6E7', fontWeight: 'bold' } : {}"
           >
             <td class="fixed-col">{{ row.is_total ? '' : ri + 1 }}</td>
-            <td class="fixed-col">{{ row.region }}</td>
+            <td class="fixed-col">{{ row.region || '-' }}</td>
             <template v-for="mc in metricConfig" :key="mc.id">
               <td class="num">{{ fmt(row.metrics?.[mc.id]?.target) }}</td>
               <td class="num">{{ fmt(row.metrics?.[mc.id]?.actual) }}</td>

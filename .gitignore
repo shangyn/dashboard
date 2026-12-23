@@ -38,7 +38,9 @@ logs/
 *.log.*
 
 # ============ 临时文件 ============
+tmp/
 tmp_ui/
+*.db
 *.tmp
 *.temp
 *.cache
@@ -149,3 +151,6 @@ backend/var/dashboards/generate_data_dashboard.html
 backend/var/dashboards/receivables_dashboard.html
 backend/var/dashboards/schedule_dashboard_dashboard.html
 backend/dashboards/generate_dashboard/budget_data/
+
+# 本地数据目录
+数据源/

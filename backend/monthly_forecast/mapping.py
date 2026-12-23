@@ -22,6 +22,7 @@ import os
 import re
 
 from dashboards.contract_completion import master_data as md
+from dashboards.contract_completion.mapping_files import select_mapping_file
 
 # 业务员表所在的既有上传目录（只读）
 MAPPING_DIR = os.path.join(
@@ -38,10 +39,10 @@ MAPPING_PREFIX = '国家-市场-业务员'
 GAZAO_MODULE = '改造'
 
 # 表头里这些列不是人名（子串匹配）
-_SKIP_HEADER_PARTS = ('大区', '国家', '组织', '岗位', '序号', '备注', '负责人')
+_SKIP_HEADER_PARTS = ('大区', '国家', '组织', '岗位', '序号', '备注', '负责人', '区总')
 
 # 表头「恰好」等于这些的列也不是人名（模块列本身单独处理）
-_SKIP_HEADER_EXACT = ('模块', 'module')
+_SKIP_HEADER_EXACT = ('模块', 'module', '模块类型')
 
 # 这些不是模块，是表格里的标题行 / 合计行 / 组织名
 _SKIP_MODULE_PARTS = ('大区', '合计', '小计', '个模块')
@@ -183,8 +184,8 @@ def canonical_modules():
 
 
 def latest_mapping_file():
-    '''最新的「国家-市场-业务员」表：上传目录与 数据源/ 里取最新一份；找不到返回 None'''
-    candidates = []
+    '''当前版本的「国家-市场-业务员」表：上传目录与 数据源/ 里按版本优先、最新时间选择；找不到返回 None'''
+    paths = []
     for directory in (MAPPING_DIR, SOURCE_DIR):
         if not os.path.isdir(directory):
             continue
@@ -195,12 +196,11 @@ def latest_mapping_file():
                 continue
             path = os.path.join(directory, name)
             try:
-                candidates.append((os.path.getmtime(path), path))
+                os.path.getmtime(path)
             except OSError:
                 continue
-    if not candidates:
-        return None
-    return max(candidates)[1]
+            paths.append(path)
+    return select_mapping_file(paths)
 
 
 def _load_sheet_rows(path):
@@ -244,6 +244,52 @@ def _is_module_row(value):
     return not any(part in value for part in _SKIP_MODULE_PARTS)
 
 
+def _person_column_indexes(header, module_col, width):
+    columns = []
+    for index in range(width):
+        if index == module_col:
+            continue
+        label = header[index] if index < len(header) else ''
+        if label and (label in _SKIP_HEADER_EXACT
+                      or any(part in label for part in _SKIP_HEADER_PARTS)):
+            continue
+        columns.append(index)
+    return columns
+
+
+def authoritative_persons(path=None):
+    '''返回「模块-模主-助理」表中出现过的所有人员（按表头动态定位人员列）'''
+    path = path or latest_mapping_file()
+    if not path:
+        return set()
+    persons = set()
+    sheets = _load_sheet_rows(path)
+    for sheet_name in AUTHORITATIVE_SHEET_ALIASES:
+        rows = sheets.get(sheet_name)
+        if not rows:
+            continue
+        header_index = _header_index(rows)
+        if header_index is None:
+            continue
+        header = rows[header_index]
+        module_col = next(
+            (index for index, cell in enumerate(header) if cell == '模块'),
+            None,
+        )
+        if module_col is None:
+            continue
+        data_rows = rows[header_index + 1:]
+        width = len(header)
+        for row in data_rows:
+            width = max(width, len(row))
+        for col in _person_column_indexes(header, module_col, width):
+            for row in data_rows:
+                value = row[col] if col < len(row) else ''
+                for person in clean_person(value):
+                    persons.add(person)
+    return persons
+
+
 def extract_person_modules(path, resolver=None):
     '''从业务员表里抽出 人名 → 正式模块名集合，以及未解析的模块写法
 
@@ -279,15 +325,7 @@ def extract_person_modules(path, resolver=None):
         for row in data_rows:
             width = max(width, len(row))
 
-        person_cols = []
-        for index in range(width):
-            if index == module_col:
-                continue
-            label = header[index] if index < len(header) else ''
-            if label and (label in _SKIP_HEADER_EXACT
-                          or any(part in label for part in _SKIP_HEADER_PARTS)):
-                continue
-            person_cols.append(index)
+        person_cols = _person_column_indexes(header, module_col, width)
         if not person_cols:
             continue
 

@@ -58,7 +58,9 @@
       <el-tab-pane label="经营概览" name="overview">
         <el-table :data="overview?.modules || []" border stripe size="small" v-loading="loading.overview">
           <el-table-column prop="module_name" label="模块" fixed width="150" />
-          <el-table-column prop="region" label="大区" width="90" />
+          <el-table-column label="大区" width="90">
+            <template #default="{ row }">{{ row.region || '-' }}</template>
+          </el-table-column>
           <el-table-column label="年度签单额" align="right" width="130">
             <template #default="{ row }">{{ formatAmount(row.annual.sign_amount.actual) }}</template>
           </el-table-column>

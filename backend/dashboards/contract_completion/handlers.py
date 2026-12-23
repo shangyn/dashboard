@@ -14,6 +14,7 @@ from dashboards.contract_completion.models import (
     LedgerContract, CountryMapping, PaymentCollection, ScheduleTracking
 )
 from dashboards.contract_completion import master_data as md
+from dashboards.contract_completion.mapping_files import select_mapping_file
 
 
 # ── 工具函数 ──────────────────────────────────────────────
@@ -480,8 +481,8 @@ def _person_dirs():
 
 
 def _latest_person_file():
-    """最新一份「国家-市场-业务员」表路径；找不到返回 None"""
-    candidates = []
+    """当前版本的「国家-市场-业务员」表路径；找不到返回 None"""
+    paths = []
     for directory in _person_dirs():
         if not os.path.isdir(directory):
             continue
@@ -492,12 +493,11 @@ def _latest_person_file():
                 continue
             path = os.path.join(directory, name)
             try:
-                candidates.append((os.path.getmtime(path), path))
+                os.path.getmtime(path)
             except OSError:
                 continue
-    if not candidates:
-        return None
-    return max(candidates)[1]
+            paths.append(path)
+    return select_mapping_file(paths)
 
 
 def _clean_person_name(value):
@@ -1365,6 +1365,8 @@ def parse_schedule_tracking(file_path: str) -> dict:
 
         total = 0
         skipped = 0
+        unmatched_projects = []
+        unmatched_seen = set()
 
         for r, row in enumerate(ws.iter_rows(min_row=3, values_only=True), start=3):
             contract_no = _safe_str(row[1])
@@ -1425,11 +1427,12 @@ def parse_schedule_tracking(file_path: str) -> dict:
                 raw_module = mapping_row.module_name or ""
                 mapped_module = md.resolve_active_module_name(raw_module) or raw_module
                 mapped_region = md.resolve_region(mapping_row.region or "", mapped_module)
-                if not mapped_region:
-                    mapped_region = mapping_row.region or ""
-            elif project_name:
-                mapped_region = "未分类"
-                mapped_module = "未分类"
+            if not mapped_region or not mapped_module:
+                mapped_region = ""
+                mapped_module = ""
+                if project_name and project_name not in unmatched_seen:
+                    unmatched_seen.add(project_name)
+                    unmatched_projects.append(project_name)
 
             # 阶段 & 延期分类
             stage = _determine_stage(i_date, j_date, k_date, k_raw_str, m_date, m_raw_str, o_date, is_rejected)
@@ -1477,7 +1480,15 @@ def parse_schedule_tracking(file_path: str) -> dict:
 
         db.session.commit()
         wb.close()
-        return {"success": True, "message": f"工期统计导入 {total} 条（跳过 {skipped} 空行）", "rows": total}
+        message = f"工期统计导入 {total} 条（跳过 {skipped} 空行）"
+        if unmatched_projects:
+            message += f"，未匹配项目 {len(unmatched_projects)} 个"
+        return {
+            "success": True,
+            "message": message,
+            "rows": total,
+            "unmatched_projects": unmatched_projects,
+        }
 
     except Exception as e:
         db.session.rollback()

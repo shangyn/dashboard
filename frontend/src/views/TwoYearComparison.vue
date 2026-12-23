@@ -136,7 +136,7 @@ function _filter(rows) {
   if (selectedRegion.value === '__region_only__')
     return rows.filter(r => r.type === 'subtotal' || r.type === 'grand_total')
   return rows.filter(r =>
-    r.region === selectedRegion.value || (r.type !== 'data' && r.type !== 'trade')
+    r.region === selectedRegion.value || r.type === 'grand_total'
   )
 }
 

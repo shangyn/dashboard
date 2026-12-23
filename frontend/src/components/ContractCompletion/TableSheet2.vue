@@ -34,7 +34,7 @@
             :style="rowBgStyle(row)"
           >
             <td>{{ row.row_type === 'data' ? ri + 1 : '' }}</td>
-            <td>{{ row.region }}</td>
+            <td>{{ row.region || '-' }}</td>
             <td :class="{ 'text-left': true, 'fw-bold': row.row_type === 'subtotal' }">
               {{ row.module_name }}
             </td>

@@ -272,7 +272,7 @@ def main():
 
     # 匹配文件
     ledger_path = generate_report.find_file(source_dir, generate_report.LEDGER_KW)
-    mapping_path = generate_report.find_file(source_dir, generate_report.MAPPING_KW)
+    mapping_path = generate_report.find_mapping_file(source_dir)
     forecast_path = generate_report.find_file(source_dir, generate_report.FORECAST_KW)
     template_path = os.path.join(source_dir, generate_report.TEMPLATE_NAME)
 
