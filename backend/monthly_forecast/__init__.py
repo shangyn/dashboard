@@ -32,6 +32,7 @@ def register(app):
 
     with app.app_context():
         _create_tables()
+        _normalize_scope_modules()
         _report_readiness()
 
 
@@ -67,6 +68,21 @@ def _ensure_columns():
                 raise
     except Exception as exc:
         print('[MonthlyForecast] 预计发货日期字段迁移失败: %s' % exc)
+
+
+def _normalize_scope_modules():
+    '''启动时把名单里的旧模块名归一到当前主数据；只改名，不增删。'''
+    try:
+        from monthly_forecast.services import sync_scope_module_names
+        changed = sync_scope_module_names()
+        if changed:
+            print('[MonthlyForecast] 名单模块名已归一：%d 条' % changed)
+    except Exception as exc:
+        try:
+            db.session.rollback()
+        except Exception:
+            pass
+        print('[MonthlyForecast] 名单模块名归一失败: %s' % exc)
 
 
 def _report_readiness():

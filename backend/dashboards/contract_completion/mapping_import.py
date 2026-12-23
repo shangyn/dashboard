@@ -1722,9 +1722,10 @@ def _write_report(path, source_path, parsed, old_source, note_changes,
         lines.append('    ' + '、'.join(schedule_info.get('unmatched_projects') or []))
 
     lines.append('')
-    lines.append('mf_user_scope 保护结果（本次未修改任何名单数据）')
-    lines.append('  总行数：%d，修改：0，冲突保留旧行：%d'
-                 % (scope_stats.get('total', 0), len(scope_stats.get('conflicts', []))))
+    lines.append('mf_user_scope 迁移结果（仅改名，不删除、不覆盖冲突行）')
+    lines.append('  总行数：%d，改名：%d，冲突保留旧行：%d'
+                 % (scope_stats.get('total', 0), scope_stats.get('migrated', 0),
+                    len(scope_stats.get('conflicts', []))))
     if scope_stats.get('conflicts'):
         lines.append('  [改名后同账号已存在目标模块，保留旧行]')
         for item in scope_stats['conflicts']:
@@ -1895,14 +1896,12 @@ def parse_country_mapping(file_path):
         if migration_conflicts:
             migration_stats['migration_conflicts'] = migration_conflicts
 
-        # 名单管理按业务口径保持原样：只读统计，不迁移、不覆盖、不删除
-        from monthly_forecast.models import UserScope
-        scope_stats = {
-            'total': UserScope.query.count(),
-            'migrated': 0,
-            'conflicts': [],
-            'protected': True,
-        }
+        known_people = set(module_people) | set(parsed_sheet3['business_people'])
+        scope_stats = {}
+        _migrate_user_scope(
+            table_maps.get('mf_user_scope', migration_map),
+            active_region_map, known_people, scope_stats,
+        )
         _migrate_annual_targets(
             table_maps.get('cc_annual_target', migration_map),
             active_region_map, new_active_names, migration_stats,
@@ -1971,7 +1970,7 @@ def parse_country_mapping(file_path):
             'invalid': len(parsed_sheet3['invalid']),
             'scope_migrated': scope_stats.get('migrated', 0),
             'scope_conflicts': len(scope_stats.get('conflicts', [])),
-            'scope_modified': False,
+            'scope_modified': bool(scope_stats.get('migrated', 0)),
             'no_country_modules': no_country_count,
             'unmatched_countries': ledger_unmatched,
         }

@@ -157,6 +157,51 @@ def has_scope(user_id):
     return UserScope.query.filter_by(user_id=user_id).count() > 0
 
 
+def sync_scope_module_names():
+    '''把名单里的旧模块名归一到当前活跃模块名。
+
+    只做改名，不新增、不删除；同账号已存在目标模块时保留旧行，避免冲突。
+    返回本次改名的行数。
+    '''
+    if not md.has_module_master():
+        return 0
+    rows = UserScope.query.order_by(UserScope.id).all()
+    if not rows:
+        return 0
+    active_names = md.get_active_module_names()
+    active_set = set(active_names)
+    if not active_set:
+        return 0
+    alias_map = md.get_alias_map()
+    targets = {}
+    occupied = set()
+    for row in rows:
+        raw = (row.module_name or '').strip()
+        resolved = md.resolve_active_module_name(
+            raw, active_names=active_names, alias_map=alias_map,
+        )
+        target = resolved if resolved in active_set else ''
+        if not target or target == raw:
+            targets[row.id] = ''
+            occupied.add((row.user_id, raw))
+        else:
+            targets[row.id] = target
+    changed = 0
+    for row in rows:
+        target = targets.get(row.id)
+        if not target:
+            continue
+        key = (row.user_id, target)
+        if key in occupied:
+            continue
+        occupied.add(key)
+        row.module_name = target
+        changed += 1
+    if changed:
+        db.session.commit()
+    return changed
+
+
 # 候选池
 
 def _date_str(value):

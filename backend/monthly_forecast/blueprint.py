@@ -67,6 +67,14 @@ def _active_scope_modules(raw_scoped):
     return result
 
 
+def _resolve_scope_module_name(module_name):
+    '''名单展示用：当前主数据启用时，把历史写法归一为活跃模块名。'''
+    raw = (module_name or '').strip()
+    if not raw or not md.has_module_master():
+        return raw
+    return md.resolve_active_module_name(raw) or raw
+
+
 def _resolve_month():
     month = svc.normalize_month(request.args.get('month') or '')
     return month
@@ -324,17 +332,23 @@ def api_get_scope():
     try:
         from models import User
         from monthly_forecast.models import UserScope
-        rows = UserScope.query.order_by(UserScope.module_name, UserScope.user_id).all()
+        rows = UserScope.query.order_by(UserScope.user_id, UserScope.id).all()
         users = {u.id: u for u in User.query.all()}
         data = []
         for row in rows:
+            raw_module = (row.module_name or '').strip()
+            module_name = _resolve_scope_module_name(raw_module)
             item = row.to_dict()
+            item['module_name'] = module_name
+            if module_name != raw_module:
+                item['raw_module_name'] = raw_module
             owner = users.get(row.user_id)
             item['username'] = owner.username if owner else ''
             item['real_name'] = owner.real_name if owner else ''
             item['user_status'] = _user_status(owner)
-            item['module_active'] = _scope_module_active(row.module_name)
+            item['module_active'] = _scope_module_active(raw_module)
             data.append(item)
+        data.sort(key=lambda item: (item['module_name'], item['user_id'] or 0, item['id']))
         return _ok(data)
     except Exception as exc:
         return _fail(f'读取名单失败: {exc}', 500)
@@ -421,8 +435,9 @@ def api_add_scope_item():
             return _fail('账号不存在')
         if module_name not in svc.all_modules():
             return _fail(f'模块不存在：{module_name}')
-        if UserScope.query.filter_by(user_id=user_id, module_name=module_name).first():
-            return _fail(f'该账号已在「{module_name}」模块')
+        for existing in UserScope.query.filter_by(user_id=user_id).all():
+            if _resolve_scope_module_name(existing.module_name) == module_name:
+                return _fail(f'该账号已在「{module_name}」模块')
         row = UserScope(user_id=user_id, match_key=owner.username or '',
                         module_name=module_name)
         db.session.add(row)
