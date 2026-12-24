@@ -1297,6 +1297,11 @@ def get_two_year_comparison(include_personal=False):
         return total
 
     base_grand_raw = _sum_entries(agg.values()) if include_personal else None
+    install_grand_raw = {
+        'sign_amount_prev': 0.0, 'sign_amount_curr': 0.0,
+        'schedule_amount_prev': 0.0, 'schedule_amount_curr': 0.0,
+        'ship_amount_prev': 0.0, 'ship_amount_curr': 0.0,
+    }
 
     # 报表b个人业绩发货额：在 2025发货额/商贸汇总注入后追加，避免被模块级覆盖冲掉
     for (pregion, pmodule), amounts in personal_ship_agg.items():
@@ -1346,11 +1351,17 @@ def get_two_year_comparison(include_personal=False):
                     continue
                 d = _ensure(tregion, tmod)
                 if row.sign_amount:
-                    d[f'sign_amount_{suffix}'] += float(row.sign_amount or 0)
+                    amount = float(row.sign_amount or 0)
+                    d[f'sign_amount_{suffix}'] += amount
+                    install_grand_raw[f'sign_amount_{suffix}'] += amount
                 if row.schedule_amount:
-                    d[f'schedule_amount_{suffix}'] += float(row.schedule_amount or 0)
+                    amount = float(row.schedule_amount or 0)
+                    d[f'schedule_amount_{suffix}'] += amount
+                    install_grand_raw[f'schedule_amount_{suffix}'] += amount
                 if row.ship_amount:
-                    d[f'ship_amount_{suffix}'] += float(row.ship_amount or 0)
+                    amount = float(row.ship_amount or 0)
+                    d[f'ship_amount_{suffix}'] += amount
+                    install_grand_raw[f'ship_amount_{suffix}'] += amount
 
         _inject_install_module_data(year_prev, 'prev')
         _inject_install_module_data(year_curr, 'curr')
@@ -1396,6 +1407,10 @@ def get_two_year_comparison(include_personal=False):
 
     # ── 国际总计（聚合原始数据，避免万元重复转换） ──
     grand_raw = base_grand_raw if base_grand_raw is not None else _sum_entries(agg.values())
+    if base_grand_raw is not None:
+        for field, value in install_grand_raw.items():
+            if value:
+                grand_raw[field] = grand_raw.get(field, 0) + value
     # 国际总计的台数不包含真正改造梯（product_type含"改造"的合同台数）
     for field in ['sign_units_prev', 'sign_units_curr',
                   'schedule_units_prev', 'schedule_units_curr',
