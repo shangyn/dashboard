@@ -1286,6 +1286,18 @@ def get_two_year_comparison(include_personal=False):
     _inject_trade_data(year_prev, 'prev')
     _inject_trade_data(year_curr, 'curr')
 
+    def _sum_entries(entries):
+        total = {}
+        for d in entries:
+            if not total:
+                total = {k: 0 for k in d}
+            for k, v in d.items():
+                if isinstance(v, (int, float)):
+                    total[k] = total.get(k, 0) + v
+        return total
+
+    base_grand_raw = _sum_entries(agg.values()) if include_personal else None
+
     # 报表b个人业绩发货额：在 2025发货额/商贸汇总注入后追加，避免被模块级覆盖冲掉
     for (pregion, pmodule), amounts in personal_ship_agg.items():
         if not amounts['prev'] and not amounts['curr']:
@@ -1383,13 +1395,7 @@ def get_two_year_comparison(include_personal=False):
 
 
     # ── 国际总计（聚合原始数据，避免万元重复转换） ──
-    grand_raw = {}
-    for key, d in agg.items():
-        if not grand_raw:
-            grand_raw = {k: 0 for k in d}
-        for k in d:
-            if isinstance(d[k], (int, float)):
-                grand_raw[k] = grand_raw.get(k, 0) + d[k]
+    grand_raw = base_grand_raw if base_grand_raw is not None else _sum_entries(agg.values())
     # 国际总计的台数不包含真正改造梯（product_type含"改造"的合同台数）
     for field in ['sign_units_prev', 'sign_units_curr',
                   'schedule_units_prev', 'schedule_units_curr',

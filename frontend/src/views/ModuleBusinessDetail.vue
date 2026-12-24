@@ -16,10 +16,14 @@
 
     <div class="filter-card">
       <div class="filter-item">
-        <span>签订月份</span>
-        <el-select v-model="filters.month" style="width: 150px" @change="handleFilterChange">
-          <el-option :label="yearOptionLabel" value="" />
-          <el-option v-for="item in context.months" :key="item" :label="item" :value="item" />
+        <span>年度</span>
+        <el-select v-model="filters.year" style="width: 120px" @change="handleFilterChange">
+          <el-option
+            v-for="item in context.years"
+            :key="item"
+            :label="item + '年度'"
+            :value="item"
+          />
         </el-select>
       </div>
       <div class="filter-item">
@@ -46,10 +50,10 @@
     <div class="stat-grid">
       <div v-for="item in statCards" :key="item.key" class="stat-card">
         <div class="stat-label">{{ item.label }}</div>
-        <div class="stat-value">{{ formatAmount(item.metric.actual) }}<span>万元</span></div>
+        <div class="stat-value">{{ formatNumber(item.metric.actual) }}<span>{{ item.unit }}</span></div>
         <div class="stat-foot">
-          目标 {{ formatAmount(item.metric.target) }} 万元
-          <b v-if="item.showRatio !== false">{{ formatRatio(item.metric.ratio) }}</b>
+          目标 {{ formatNumber(item.metric.target) }} {{ item.unit }}
+          <b>{{ formatRatio(item.metric.ratio) }}</b>
         </div>
       </div>
     </div>
@@ -61,41 +65,26 @@
           <el-table-column label="大区" width="90">
             <template #default="{ row }">{{ row.region || '-' }}</template>
           </el-table-column>
-          <el-table-column label="年度签单额" align="right" width="130">
-            <template #default="{ row }">{{ formatAmount(row.annual.sign_amount.actual) }}</template>
-          </el-table-column>
-          <el-table-column label="年度排产额" align="right" width="130">
-            <template #default="{ row }">{{ formatAmount(row.annual.schedule_amount.actual) }}</template>
-          </el-table-column>
-          <el-table-column label="年度发货额" align="right" width="130">
-            <template #default="{ row }">{{ formatAmount(row.annual.ship_amount.actual) }}</template>
-          </el-table-column>
-          <el-table-column label="年度回款额" align="right" width="130">
-            <template #default="{ row }">{{ formatAmount(row.annual.payment_amount.actual) }}</template>
-          </el-table-column>
-          <el-table-column v-if="filters.month" label="本月计划签单" align="right" width="130">
-            <template #default="{ row }">{{ formatAmount(row.month_plan.sign_amount) }}</template>
-          </el-table-column>
-          <el-table-column v-if="filters.month" label="本月计划排产" align="right" width="130">
-            <template #default="{ row }">{{ formatAmount(row.month_plan.prod_amount) }}</template>
-          </el-table-column>
-          <el-table-column v-if="filters.month" label="本月计划发货" align="right" width="130">
-            <template #default="{ row }">{{ formatAmount(row.month_plan.ship_amount) }}</template>
-          </el-table-column>
-          <el-table-column v-if="filters.month" label="本月计划回款" align="right" width="130">
-            <template #default="{ row }">{{ formatAmount(row.month_plan.payment_amount) }}</template>
-          </el-table-column>
-          <el-table-column v-if="filters.month" label="本月实际签单" align="right" width="130">
-            <template #default="{ row }">{{ formatAmount(row.month_actual.sign_amount) }}</template>
-          </el-table-column>
-          <el-table-column v-if="filters.month" label="本月实际排产" align="right" width="130">
-            <template #default="{ row }">{{ formatAmount(row.month_actual.prod_amount) }}</template>
-          </el-table-column>
-          <el-table-column v-if="filters.month" label="本月实际发货" align="right" width="130">
-            <template #default="{ row }">{{ formatAmount(row.month_actual.ship_amount) }}</template>
-          </el-table-column>
-          <el-table-column v-if="filters.month" label="本月实际回款" align="right" width="130">
-            <template #default="{ row }">{{ formatAmount(row.month_actual.payment_amount) }}</template>
+          <el-table-column
+            v-for="metric in annualMetrics"
+            :key="metric.key"
+            :label="metric.label"
+            align="center"
+          >
+            <el-table-column label="实际完成" align="right" width="110">
+              <template #default="{ row }">
+                <span :title="'目标 ' + formatNumber(row.annual[metric.key].target) + ' ' + metric.unit">
+                  {{ formatNumber(row.annual[metric.key].actual) }}
+                </span>
+              </template>
+            </el-table-column>
+            <el-table-column label="完成比" align="right" width="90">
+              <template #default="{ row }">
+                <span :title="'目标 ' + formatNumber(row.annual[metric.key].target) + ' ' + metric.unit">
+                  {{ formatRatio(row.annual[metric.key].ratio) }}
+                </span>
+              </template>
+            </el-table-column>
           </el-table-column>
         </el-table>
       </el-tab-pane>
@@ -151,27 +140,34 @@ import {
 
 const context = reactive({
   modules: [],
-  months: [],
+  years: [],
   scoped: true,
   year: 2026,
 })
-const filters = reactive({ month: '', module: '', keyword: '' })
+const filters = reactive({ year: 2026, module: '', keyword: '' })
 const activeTab = ref('overview')
 const overview = ref(null)
 const loading = reactive({ overview: false, ladders: false, export: false })
 const ladderState = reactive({ rows: [], summary: {}, page: 1, pageSize: 20 })
 
-const yearOptionLabel = computed(() => `${context.year}年度`)
-const periodLabel = computed(() => filters.month || yearOptionLabel.value)
+const annualMetrics = [
+  { key: 'sign_units', label: '签订台数', unit: '台' },
+  { key: 'sign_amount', label: '签订额', unit: '万元' },
+  { key: 'schedule_units', label: '排产台数', unit: '台' },
+  { key: 'schedule_amount', label: '排产额', unit: '万元' },
+  { key: 'ship_units', label: '发货台数', unit: '台' },
+  { key: 'ship_amount', label: '发货额', unit: '万元' },
+  { key: 'payment_amount', label: '回款', unit: '万元' },
+]
+
+const periodLabel = computed(() => `${filters.year}年度`)
 
 const statCards = computed(() => {
   const annual = overview.value?.totals?.annual || {}
-  return [
-    { key: 'sign_amount', label: '年度签单额', metric: annual.sign_amount || {}, showRatio: false },
-    { key: 'schedule_amount', label: '年度排产额', metric: annual.schedule_amount || {} },
-    { key: 'ship_amount', label: '年度发货额', metric: annual.ship_amount || {} },
-    { key: 'payment_amount', label: '年度回款额', metric: annual.payment_amount || {} },
-  ]
+  return annualMetrics.map((item) => ({
+    ...item,
+    metric: annual[item.key] || {},
+  }))
 })
 
 function formatNumber(value) {
@@ -184,6 +180,7 @@ function formatAmount(value) {
 }
 
 function formatRatio(value) {
+  if (value === null || value === undefined || value === '') return '-'
   return `${((Number(value || 0)) * 100).toFixed(2)}%`
 }
 
@@ -191,10 +188,10 @@ async function loadContext() {
   const response = await getContext()
   const data = response.data || {}
   context.modules = data.modules || []
-  context.months = data.months || []
+  context.years = data.years || [data.year]
   context.scoped = Boolean(data.scoped)
   context.year = data.year || context.year
-  filters.month = ''
+  filters.year = context.year
   if (context.modules.length === 1) filters.module = context.modules[0]
 }
 
@@ -202,8 +199,7 @@ async function loadOverview() {
   loading.overview = true
   try {
     const response = await getOverview({
-      month: filters.month,
-      year: context.year,
+      year: filters.year,
       module: filters.module,
     })
     overview.value = response.data
@@ -216,8 +212,7 @@ async function loadLadders() {
   loading.ladders = true
   try {
     const response = await getLadders({
-      month: filters.month,
-      year: context.year,
+      year: filters.year,
       module: filters.module,
       q: filters.keyword,
       page: ladderState.page,
@@ -249,7 +244,7 @@ async function handleExport() {
   loading.export = true
   try {
     await downloadExport(
-      { month: filters.month, year: context.year, module: filters.module, q: filters.keyword },
+      { year: filters.year, module: filters.module, q: filters.keyword },
       `模块经营明细_${periodLabel.value}.xlsx`,
     )
     ElMessage.success('导出已开始')
@@ -326,7 +321,7 @@ onMounted(async () => {
 
 .stat-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
   gap: 14px;
   margin-bottom: 18px;
 }

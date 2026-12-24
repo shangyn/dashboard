@@ -27,7 +27,7 @@ MONTH_METRICS = (
 
 def _safe_ratio(numerator, denominator):
     if not denominator:
-        return 0.0
+        return None
     return round(float(numerator or 0) / float(denominator), 4)
 
 
@@ -236,10 +236,11 @@ def _annual_entry(row):
     entry = {}
     for key in ANNUAL_METRICS:
         prefix = 'payment' if key == 'payment_amount' else key
+        ratio = row.get(prefix + '_ratio')
         entry[key] = {
             'target': round(float(row.get(prefix + '_target') or 0), 2),
             'actual': round(float(row.get(prefix + '_actual') or 0), 2),
-            'ratio': float(row.get(prefix + '_ratio') or 0),
+            'ratio': None if ratio is None else float(ratio),
         }
     return entry
 
@@ -265,12 +266,14 @@ def get_context(user):
         raise PermissionError('当前账号没有模块归属')
     months = mf_svc.month_options()
     default_month = mf_svc.default_month()
+    year = dt.date.today().year
     return {
         'modules': modules,
         'scoped': scoped,
         'months': months,
         'default_month': default_month,
-        'year': dt.date.today().year,
+        'years': [year],
+        'year': year,
         'user': {
             'id': user.id,
             'username': user.username or '',
@@ -281,71 +284,58 @@ def get_context(user):
 
 
 def get_overview(user, month=None, module=None, year=None):
-    month = normalize_text(month)
+    requested_module = normalize_text(module)
     year = _year_value(year or dt.date.today().year)
     modules, scoped = _resolve_modules(user, module)
-    annual_data = get_annual_completion()
+    annual_data = get_annual_completion(include_personal=True)
     annual_year = _year_value(annual_data.get('year') or year)
+    if year != annual_year:
+        raise ValueError('当前仅支持%s年度' % annual_year)
+    module_set = set(modules)
     annual_rows = {
         row.get('module'): row
         for row in annual_data.get('rows', [])
-        if row.get('type') in ('data', 'trade') and row.get('module') in set(modules)
+        if row.get('type') in ('data', 'trade') and row.get('module') in module_set
     }
-    if month:
-        plan_rows = {
-            row.get('module_name'): row
-            for row in mf_svc.get_summary(month, modules).get('rows', [])
-        }
-        actual_rows = _monthly_actual(modules, month)
-    else:
-        plan_rows = {}
-        actual_rows = {}
 
     rows = []
     for module_name in modules:
         annual_row = annual_rows.get(module_name) or {}
-        plan_row = plan_rows.get(module_name) or {}
         region = annual_row.get('region') or md.get_module_region(module_name)
         rows.append({
             'module_name': module_name,
             'region': md.normalize_region(region),
             'annual': _annual_entry(annual_row),
-            'month_plan': _month_plan_entry(plan_row),
-            'month_actual': {
-                key: round((actual_rows.get(module_name) or {}).get(key, 0) or 0, 2)
-                for key in MONTH_METRICS
-            },
         })
 
-    totals_annual = {}
-    for key in ANNUAL_METRICS:
-        actual = sum((row['annual'][key]['actual'] or 0) for row in rows)
-        target = sum((row['annual'][key]['target'] or 0) for row in rows)
-        totals_annual[key] = {
-            'actual': round(actual, 2),
-            'target': round(target, 2),
-            'ratio': _safe_ratio(actual, target),
-        }
-    totals_plan = {
-        key: round(sum((row['month_plan'][key] or 0) for row in rows), 2)
-        for key in MONTH_METRICS
-    }
-    totals_actual = {
-        key: round(sum((row['month_actual'][key] or 0) for row in rows), 2)
-        for key in MONTH_METRICS
-    }
+    grand_row = next(
+        (row for row in annual_data.get('rows', []) if row.get('type') == 'grand_total'),
+        None,
+    )
+    if not scoped and not requested_module and grand_row:
+        grand_annual = _annual_entry(grand_row)
+        totals_annual = {key: dict(grand_annual[key]) for key in ANNUAL_METRICS}
+    else:
+        totals_annual = {}
+        for key in ANNUAL_METRICS:
+            actual = sum((row['annual'][key]['actual'] or 0) for row in rows)
+            target = sum((row['annual'][key]['target'] or 0) for row in rows)
+            totals_annual[key] = {
+                'actual': round(actual, 2),
+                'target': round(target, 2),
+                'ratio': _safe_ratio(actual, target),
+            }
+
     return {
-        'month': month,
+        'month': '',
         'year': annual_year,
-        'mode': 'month' if month else 'year',
-        'period_label': month or ('%s年度' % annual_year),
+        'mode': 'year',
+        'period_label': '%s年度' % annual_year,
         'data_date': annual_data.get('data_date') or '',
         'scoped': scoped,
         'modules': rows,
         'totals': {
             'annual': totals_annual,
-            'month_plan': totals_plan,
-            'month_actual': totals_actual,
         },
         'metric_config': annual_data.get('metric_config') or [],
     }
@@ -538,7 +528,7 @@ def export_workbook(user, month=None, module=None, keyword='', year=None):
 
     overview = get_overview(user, month=month, module=module, year=year)
     ladders = get_ladders(
-        user, month=month, year=overview.get('year'), module=module,
+        user, month=None, year=overview.get('year'), module=module,
         keyword=keyword, page_size=0,
     )
     workbook = Workbook()
@@ -548,31 +538,25 @@ def export_workbook(user, month=None, module=None, keyword='', year=None):
 
     sheet = workbook.active
     sheet.title = '经营概览'
-    headers = [
-        '模块', '大区', '年签单额', '年签单目标',
-        '年排产额', '年发货额', '年回款额',
+    metric_labels = [
+        ('sign_units', '签订台数'),
+        ('sign_amount', '签订额'),
+        ('schedule_units', '排产台数'),
+        ('schedule_amount', '排产额'),
+        ('ship_units', '发货台数'),
+        ('ship_amount', '发货额'),
+        ('payment_amount', '回款'),
     ]
-    if month:
-        headers.extend([
-            '本月计划签单额', '本月计划排产额', '本月计划发货额', '本月计划回款额',
-            '本月实际签单额', '本月实际排产额', '本月实际发货额', '本月实际回款额',
-        ])
+    headers = ['模块', '大区']
+    for _key, label in metric_labels:
+        headers.extend([label + '实际完成', label + '完成比'])
     sheet.append(headers)
     for row in overview['modules']:
         annual = row['annual']
-        plan = row['month_plan']
-        actual = row['month_actual']
-        values = [
-            row['module_name'], row['region'],
-            annual['sign_amount']['actual'], annual['sign_amount']['target'],
-            annual['schedule_amount']['actual'], annual['ship_amount']['actual'],
-            annual['payment_amount']['actual'],
-        ]
-        if month:
-            values.extend([
-                plan['sign_amount'], plan['prod_amount'], plan['ship_amount'], plan['payment_amount'],
-                actual['sign_amount'], actual['prod_amount'], actual['ship_amount'], actual['payment_amount'],
-            ])
+        values = [row['module_name'], row['region']]
+        for key, _label in metric_labels:
+            metric = annual[key]
+            values.extend([metric['actual'], _ratio_label(metric['ratio'])])
         sheet.append(values)
     for cell in sheet[1]:
         cell.fill = header_fill
