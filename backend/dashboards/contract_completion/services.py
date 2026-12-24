@@ -810,6 +810,7 @@ def get_two_year_comparison(include_personal=False):
     renovation_target_by_country = {}
     renovation_target_by_contract = {}
     renovation_extra_agg = {}
+    personal_extra_agg = {}
     if include_personal and renovation_module:
         for country, cm in mapping.items():
             target_module = cm.get('module') or ''
@@ -1045,19 +1046,25 @@ def get_two_year_comparison(include_personal=False):
             personal_region = ''
         if personal_region and personal_module:
             if source == 'report_a':
-                pd = _ensure(personal_region, personal_module)
+                pe = personal_extra_agg.setdefault(
+                    (personal_region, personal_module),
+                    {
+                        'sign_amount_prev': 0.0, 'sign_amount_curr': 0.0,
+                        'schedule_amount_prev': 0.0, 'schedule_amount_curr': 0.0,
+                    },
+                )
                 # 签订（只加金额，不加台数）
                 if sign_date:
                     if prev_start <= sign_date <= prev_end:
-                        pd['sign_amount_prev'] += contract_amount_rmb or 0
+                        pe['sign_amount_prev'] += contract_amount_rmb or 0
                     if curr_start <= sign_date <= curr_end:
-                        pd['sign_amount_curr'] += contract_amount_rmb or 0
+                        pe['sign_amount_curr'] += contract_amount_rmb or 0
                 # 排产
                 if schedule_date:
                     if prev_start <= schedule_date <= prev_end:
-                        pd['schedule_amount_prev'] += contract_amount_rmb or 0
+                        pe['schedule_amount_prev'] += contract_amount_rmb or 0
                     if curr_start <= schedule_date <= curr_end:
-                        pd['schedule_amount_curr'] += contract_amount_rmb or 0
+                        pe['schedule_amount_curr'] += contract_amount_rmb or 0
             elif source == 'report_b':
                 _ensure(personal_region, personal_module)
                 if delivery_date:
@@ -1312,6 +1319,12 @@ def get_two_year_comparison(include_personal=False):
         pd['ship_amount_curr'] += amounts['curr']
 
     if include_personal:
+        for target, amounts in personal_extra_agg.items():
+            pd = _ensure(*target)
+            for field, value in amounts.items():
+                if value:
+                    pd[field] += value
+
         # 改造额外业绩：在发货/商贸模块级覆盖之后追加，确保不会被冲掉
         for target, amounts in renovation_extra_agg.items():
             rd = _ensure(*target)
