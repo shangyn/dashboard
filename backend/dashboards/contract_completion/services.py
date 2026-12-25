@@ -745,29 +745,6 @@ TWO_YEAR_GROUPS = [
     {"id": "payment_total",   "name": "回款额",         "has_growth": True},
 ]
 
-# AZT合同 → 模块映射（台账中不存在的合同，回款通过此映射归入对应模块）
-# 来源：安装合同台账.xlsx（2026-09-22 版），去梯号后缀 /N# 聚合到合同编号
-AZT_MODULE_MAP = {
-    'AZT-230002T': '加勒比海',
-    'AZT-240002T': '俄罗斯（东部）',
-    'AZT-240003T': '科威特',
-    'AZT-240008T': '俄罗斯（东部）',
-    'AZT-250009T': '澳大利亚',
-    'AZT-250010T': '俄罗斯（西南）',
-    'AZT-250013T': '俄罗斯（东部）',
-    'AZT-250014T': '俄罗斯（东部）',
-    'AZT-250015T': '俄罗斯（西南）',
-    'AZT-260016T': '南非/安格拉',
-    'AZT-260017T': '哈巴',
-    'AZT-260018T': '哈巴',
-    'AZT-260019T': '尼日利亚/埃塞俄比亚',
-    'AZT-260020T': '哈巴',
-    'AZT-260021T': '哈巴',
-    'AZT-260033T': '俄罗斯（西部）',
-    'AZT-260034T': '哈巴',
-}
-
-
 def _get_category(module_name):
     """获取模块的市场类别，优先精确匹配，其次模板映射"""
     return md.get_category(module_name)
@@ -777,7 +754,7 @@ def get_two_year_comparison(include_personal=False):
     """
     两年对比表 — 严格按照模板 Sheet 3 格式
     include_personal: 为 True 时（含配件视图），额外把报表a/b个人业绩、改造国家映射业绩、
-                      商贸公司合同统计追加到各大区模块
+                      商贸公司合同统计、安装台账签排发及回款追加到各大区模块
     日期动态计算：当年1月1日~今日，去年1月1日~去年同日
     行结构：以国家映射表为准，按大区→模块分组，含小计行、商贸行、国际总计
 
@@ -845,15 +822,6 @@ def get_two_year_comparison(include_personal=False):
             else:
                 if cm['region'] and _is_active_summary_module(cm['module']):
                     contract_map[contract_no] = (cm['region'], cm['module'])
-
-    # 补充 AZT 合同映射（这些合同台账中不存在，通过固定映射归入模块）
-    for azt_cn, azt_module_raw in AZT_MODULE_MAP.items():
-        azt_module = md.resolve_active_module_name(azt_module_raw) or azt_module_raw
-        if not _is_active_summary_module(azt_module):
-            continue
-        region = md.get_module_region(azt_module) or _normalize_region('', azt_module)
-        if region:
-            contract_map[azt_cn] = (region, azt_module)
 
     # ── 聚合：按 (region, module) 分组 ──
     agg = {}
@@ -1308,6 +1276,7 @@ def get_two_year_comparison(include_personal=False):
         'sign_amount_prev': 0.0, 'sign_amount_curr': 0.0,
         'schedule_amount_prev': 0.0, 'schedule_amount_curr': 0.0,
         'ship_amount_prev': 0.0, 'ship_amount_curr': 0.0,
+        'payment_prev': 0.0, 'payment_curr': 0.0,
     }
 
     # 报表b个人业绩发货额：在 2025发货额/商贸汇总注入后追加，避免被模块级覆盖冲掉
@@ -1375,6 +1344,10 @@ def get_two_year_comparison(include_personal=False):
                     amount = float(row.ship_amount or 0)
                     d[f'ship_amount_{suffix}'] += amount
                     install_grand_raw[f'ship_amount_{suffix}'] += amount
+                if row.payment_amount:
+                    amount = float(row.payment_amount or 0)
+                    d[f'payment_{suffix}'] += amount
+                    install_grand_raw[f'payment_{suffix}'] += amount
 
         _inject_install_module_data(year_prev, 'prev')
         _inject_install_module_data(year_curr, 'curr')

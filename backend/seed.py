@@ -54,6 +54,10 @@ def seed_database(app):
                 conn.execute(text("ALTER TABLE cc_ledger_contract ADD COLUMN payment_ratio FLOAT"))
             if 'price_term' not in lc_cols:
                 conn.execute(text("ALTER TABLE cc_ledger_contract ADD COLUMN price_term VARCHAR(100)"))
+            # cc_install_module_data: 加 payment_amount（安装台账回款）
+            imd_cols = [c['name'] for c in inspector.get_columns('cc_install_module_data')]
+            if 'payment_amount' not in imd_cols:
+                conn.execute(text('ALTER TABLE cc_install_module_data ADD COLUMN payment_amount FLOAT DEFAULT 0'))
             # mf_monthly_input: 加 ship_manual_units / ship_manual_amount（无梯号发货预估）
             mf_cols = [c['name'] for c in inspector.get_columns('mf_monthly_input')]
             if 'ship_manual_units' not in mf_cols:

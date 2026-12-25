@@ -47,7 +47,7 @@ _MF_INPUT_SUM_FIELDS = (
     'other_expense_amount',
 )
 _TRADE_SUM_FIELDS = ('sign_amount', 'payment_amount', 'schedule_amount', 'ship_amount')
-_INSTALL_SUM_FIELDS = ('sign_amount', 'schedule_amount', 'ship_amount')
+_INSTALL_SUM_FIELDS = ('sign_amount', 'schedule_amount', 'ship_amount', 'payment_amount')
 _OVERSEAS_DIFF_FIELDS = ('sign_diff', 'schedule_diff', 'ship_diff', 'payment_diff')
 _METRIC_DB_KEYS = list(dict.fromkeys(ANNUAL_TARGET_METRIC_KEYS.values()))
 

@@ -1078,11 +1078,24 @@ def parse_trade_company_summary(file_path: str) -> dict:
 
 # ── Handler 7b: 安装台账模块汇总 ─────────────────────────
 
-_INSTALL_METRICS = (('sign', '签订'), ('schedule', '排产'), ('ship', '发货'))
+_INSTALL_METRICS = (
+    (2026, 'sign', '签订'),
+    (2026, 'schedule', '排产'),
+    (2026, 'ship', '发货'),
+    (2025, 'payment', '回款'),
+    (2026, 'payment', '回款'),
+)
+_INSTALL_METRIC_KEYS = {
+    '签订': ('sign',),
+    '排产': ('schedule',),
+    '发货': ('ship',),
+    '回款': ('payment',),
+}
+_INSTALL_METRIC_LABELS = ('签订', '排产', '发货', '回款')
 
 
 def _parse_install_module_rows(file_path: str):
-    """解析安装台账「模块汇总」中2026年的签订/排产/发货额（万元转元）。"""
+    """解析安装台账「模块汇总」：2026年签订/排产/发货、2025/2026年回款（万元转元）。"""
     wb = openpyxl.load_workbook(file_path, data_only=True)
     wb_formula = None
     try:
@@ -1095,21 +1108,21 @@ def _parse_install_module_rows(file_path: str):
 
         ws = wb[sheet_name]
         metric_row = None
-        metric_labels = [label for _, label in _INSTALL_METRICS]
         for r in range(1, min(ws.max_row, 10) + 1):
             row_values = [_safe_str(ws.cell(row=r, column=c).value)
                           for c in range(1, ws.max_column + 1)]
-            if all(label in row_values for label in metric_labels):
+            if all(label in row_values for label in _INSTALL_METRIC_LABELS):
                 metric_row = r
                 break
         if metric_row is None:
-            raise ValueError('「模块汇总」未找到签订/排产/发货表头')
+            raise ValueError('「模块汇总」未找到签订/排产/发货/回款表头')
 
+        desired = {(year, key) for year, key, _label in _INSTALL_METRICS}
         col_map = {}
         for c in range(1, ws.max_column + 1):
             metric = _safe_str(ws.cell(row=metric_row, column=c).value)
-            metric_key = next((key for key, label in _INSTALL_METRICS if label == metric), None)
-            if not metric_key or metric_key in col_map:
+            metric_keys = _INSTALL_METRIC_KEYS.get(metric)
+            if not metric_keys:
                 continue
             year = None
             for y in range(metric_row - 1, 0, -1):
@@ -1117,10 +1130,19 @@ def _parse_install_module_rows(file_path: str):
                 if match:
                     year = int(match.group(1))
                     break
-            if year == 2026:
-                col_map[metric_key] = c
-        if len(col_map) < len(_INSTALL_METRICS):
-            raise ValueError('「模块汇总」未找到2026年签订/排产/发货列')
+            if year is None:
+                continue
+            for key in metric_keys:
+                if (year, key) in desired and (year, key) not in col_map:
+                    col_map[(year, key)] = c
+
+        missing = [
+            f'{year}年{label}'
+            for year, key, label in _INSTALL_METRICS
+            if (year, key) not in col_map
+        ]
+        if missing:
+            raise ValueError('「模块汇总」未找到列: ' + '、'.join(missing))
 
         module_col = None
         for r in range(1, metric_row + 1):
@@ -1135,7 +1157,8 @@ def _parse_install_module_rows(file_path: str):
 
         wb_formula = openpyxl.load_workbook(file_path, data_only=False)
         ws_formula = wb_formula[sheet_name]
-        agg = {}
+        years = sorted({year for year, _key, _label in _INSTALL_METRICS})
+        agg = {year: {} for year in years}
         skipped = []
         for r in range(metric_row + 1, ws.max_row + 1):
             raw_module_name = _safe_str(ws.cell(row=r, column=module_col).value)
@@ -1145,23 +1168,32 @@ def _parse_install_module_rows(file_path: str):
                 continue
 
             values = {}
-            for metric_key, _label in _INSTALL_METRICS:
-                c = col_map[metric_key]
+            for (year, key), c in col_map.items():
                 raw_val = ws.cell(row=r, column=c).value
                 formula_val = ws_formula.cell(row=r, column=c).value
                 if raw_val is None and isinstance(formula_val, str) and formula_val.startswith('='):
                     raise ValueError('「模块汇总」存在未缓存的公式值，请先用 Excel/WPS 打开并保存后再上传')
-                values[metric_key] = _safe_float(raw_val) * 10000
+                values[(year, key)] = _safe_float(raw_val) * 10000
 
             module_name = md.resolve_active_module_name(raw_module_name) or raw_module_name
             if not md.is_active_module(module_name):
                 skipped.append(raw_module_name)
                 continue
-            if not any(values.values()):
-                continue
-            cur = agg.setdefault(module_name, {'sign': 0.0, 'schedule': 0.0, 'ship': 0.0})
-            for metric_key, _label in _INSTALL_METRICS:
-                cur[metric_key] += values[metric_key]
+            for year in years:
+                year_values = {
+                    'sign': values.get((year, 'sign'), 0.0),
+                    'schedule': values.get((year, 'schedule'), 0.0),
+                    'ship': values.get((year, 'ship'), 0.0),
+                    'payment': values.get((year, 'payment'), 0.0),
+                }
+                if not any(year_values.values()):
+                    continue
+                cur = agg[year].setdefault(
+                    module_name,
+                    {'sign': 0.0, 'schedule': 0.0, 'ship': 0.0, 'payment': 0.0},
+                )
+                for metric_key, value in year_values.items():
+                    cur[metric_key] += value
         return agg, skipped
     finally:
         wb.close()
@@ -1170,31 +1202,37 @@ def _parse_install_module_rows(file_path: str):
 
 
 def parse_install_ledger(file_path: str) -> dict:
-    """解析安装台账.xlsx「模块汇总」→ cc_install_module_data（2026年）。"""
+    """解析安装台账.xlsx「模块汇总」→ cc_install_module_data（2026年签排发、2025/2026年回款）。"""
     from dashboards.contract_completion.models import InstallModuleData
     from sqlalchemy import delete as sa_delete
 
     try:
         agg, skipped = _parse_install_module_rows(file_path)
+        years = sorted(agg)
         db.session.execute(
-            sa_delete(InstallModuleData).where(InstallModuleData.data_year == 2026)
+            sa_delete(InstallModuleData).where(InstallModuleData.data_year.in_(years))
         )
-        for module_name, values in sorted(agg.items()):
-            db.session.add(InstallModuleData(
-                data_year=2026,
-                module_name=module_name,
-                sign_amount=values['sign'],
-                schedule_amount=values['schedule'],
-                ship_amount=values['ship'],
-            ))
+        counts = {}
+        for year in years:
+            counts[year] = len(agg[year])
+            for module_name, values in sorted(agg[year].items()):
+                db.session.add(InstallModuleData(
+                    data_year=year,
+                    module_name=module_name,
+                    sign_amount=values.get('sign', 0.0),
+                    schedule_amount=values.get('schedule', 0.0),
+                    ship_amount=values.get('ship', 0.0),
+                    payment_amount=values.get('payment', 0.0),
+                ))
         db.session.commit()
-        msg = f"安装台账导入 {len(agg)} 条（2026年）"
+        detail = '、'.join(f'{year}年{counts[year]}条' for year in years)
+        msg = f"安装台账导入 {sum(counts.values())} 条（{detail}）"
         if skipped:
             skipped_names = sorted(set(skipped))
             msg += f"，跳过未匹配模块 {len(skipped_names)} 个：{'、'.join(skipped_names[:10])}"
             if len(skipped_names) > 10:
                 msg += '等'
-        return {"success": True, "message": msg, "rows": len(agg)}
+        return {"success": True, "message": msg, "rows": sum(counts.values())}
     except ValueError as e:
         db.session.rollback()
         return {"success": False, "message": str(e), "rows": 0}

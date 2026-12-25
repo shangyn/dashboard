@@ -147,7 +147,7 @@ class TradeCompanySummary(db.Model):
 
 
 class InstallModuleData(db.Model):
-    """安装台账模块汇总数据 — 从安装台账.xlsx「模块汇总」上传（2026年签订/排产/发货）。"""
+    """安装台账模块汇总数据 — 从安装台账.xlsx「模块汇总」上传（2026年签订/排产/发货、2025/2026年回款）。"""
     __tablename__ = 'cc_install_module_data'
 
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)
@@ -156,6 +156,7 @@ class InstallModuleData(db.Model):
     sign_amount = db.Column(db.Float, default=0.0)
     schedule_amount = db.Column(db.Float, default=0.0)
     ship_amount = db.Column(db.Float, default=0.0)
+    payment_amount = db.Column(db.Float, default=0.0)                      # 安装回款（元）
     uploaded_at = db.Column(db.DateTime, default=datetime.now)
 
     def to_dict(self):

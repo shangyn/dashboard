@@ -6,7 +6,7 @@ from collections import defaultdict
 from sqlalchemy import or_
 
 from dashboards.contract_completion.models import LedgerContract, PaymentCollection
-from dashboards.contract_completion.services import AZT_MODULE_MAP, get_annual_completion
+from dashboards.contract_completion.services import get_annual_completion
 from dashboards.contract_completion import master_data as md
 from monthly_forecast.models import UserScope
 from monthly_forecast import services as mf_svc
@@ -173,10 +173,6 @@ def _annual_payment_contract_map(module_map):
             resolved = md.resolve_active_module_name(mapped) or mapped
             if md.is_active_module(resolved):
                 contract_modules[contract.contract_no] = resolved
-    for contract_no, raw_module in AZT_MODULE_MAP.items():
-        resolved = md.resolve_active_module_name(raw_module) or raw_module
-        if md.is_active_module(resolved):
-            contract_modules[contract_no] = resolved
     return contract_modules
 
 
