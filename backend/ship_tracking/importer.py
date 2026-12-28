@@ -1151,10 +1151,6 @@ def preview_plan_from_forecast(month, user):
         if row is None:
             added += 1
             entry['added'] += 1
-        elif getattr(row, 'admin_removed', False):
-            skipped_admin_removed += 1
-            entry['admin_removed'] += 1
-            continue
         elif row.actual_ship_date or row.source_kind == 'actual_only':
             skipped_shipped += 1
         elif row.plan_status == 'active':
@@ -1272,9 +1268,6 @@ def commit_forecast_import(batch_id, user):
         key = item['ladder_key']
         row = current_rows.get(key)
         if row is not None:
-            if getattr(row, 'admin_removed', False):
-                skipped_admin_removed += 1
-                continue
             if row.actual_ship_date or row.source_kind == 'actual_only':
                 skipped_shipped += 1
                 continue
@@ -1316,21 +1309,34 @@ def commit_forecast_import(batch_id, user):
                 continue
             # 已移除但未实发：恢复计划状态，日期/承诺/订舱原样保留。
             old_plan_month = row.plan_month or ''
-            flags = {flag for flag in row.flags() if not str(flag).startswith('plan_removed_')}
+            old_admin_removed = bool(getattr(row, 'admin_removed', False))
+            flags = {
+                flag for flag in row.flags()
+                if not str(flag).startswith('plan_removed_')
+                and not str(flag).startswith('admin_removed')
+            }
             flags.add('restored_from_forecast')
             row.set_flags(flags)
             row.plan_status = 'active'
             row.plan_removed_at = None
+            row.admin_removed = False
+            row.admin_removed_at = None
+            row.admin_removed_by = None
+            row.admin_removed_by_name = ''
+            row.admin_remove_reason = ''
+            row.admin_removed_prev_plan_status = ''
             row.plan_month = batch.plan_month
             row.plan_batch_id = batch.id
             row.plan_version = batch.version
             if old_plan_month != batch.plan_month:
                 row.plan_change_count = (row.plan_change_count or 0) + 1
             _audit(user, 'forecast', 'restore', key, batch_id=batch.id,
-                   old_values={'plan_status': 'removed', 'plan_month': old_plan_month},
+                   old_values={'plan_status': 'removed', 'plan_month': old_plan_month,
+                               'admin_removed': old_admin_removed},
                    new_values={'plan_status': 'active', 'module_name': row.module_name or '',
                                'plan_month': row.plan_month, 'plan_batch_id': row.plan_batch_id,
-                               'plan_version': row.plan_version})
+                               'plan_version': row.plan_version,
+                               'admin_removed': False})
             action = _apply_forecast_expected_date(row, item, user, batch.id)
             if action == 'fill':
                 date_filled += 1

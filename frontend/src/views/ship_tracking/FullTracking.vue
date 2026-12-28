@@ -397,7 +397,7 @@
           <div class="st-import-card">
             <div class="st-import-title">从单月填报生成计划</div>
             <p class="st-import-desc">
-              取同月份各模块<strong>最新已提交版本</strong>的发货梯号，增量并入发货明细。补缺失、恢复已移除，并把其他月份的有效计划转入本月；单月填报里的非空预计日期会覆盖明细原日期，备注、实际发货、订舱和来源保持不变；草稿不参与。
+              取同月份各模块<strong>最新已提交版本</strong>的发货梯号，只处理本次填报勾选的梯号：补齐缺失，恢复已移除的未实发梯号；勾选的跨月有效计划会随本次生成迁入本月，未勾选的上月未发货仍由“结转上月未发货”处理。单月填报里的非空预计日期会覆盖明细原日期，备注、实际发货、订舱和来源保持不变；草稿不参与。
             </p>
             <div class="st-import-form">
               <el-date-picker v-model="planMonth" size="small" type="month" value-format="YYYY-MM" placeholder="计划月份" style="width: 140px" />
@@ -812,7 +812,7 @@
             :closable="false"
             show-icon
             style="margin-top: 10px"
-            title="本次补缺失/已移除梯号，并把其他月份的有效计划转入本月。单月填报里的预计日期会覆盖已有明细日期；未填日期时保留原值。备注、实际发货、订舱和来源不会被覆盖。"
+            title="本次只处理单月填报勾选的梯号：补齐缺失、恢复已移除的未实发梯号；勾选的跨月有效计划会迁入本月，未勾选的上月未发货由“结转上月未发货”处理。单月填报里的预计日期会覆盖已有明细日期；未填日期时保留原值。备注、实际发货、订舱和来源不会被覆盖。"
           />
         </template>
         <template v-else>

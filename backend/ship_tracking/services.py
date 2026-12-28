@@ -586,9 +586,7 @@ def add_weekly_ladder(user, payload):
     key = canonical_ladder(contract.ladder_no) or key
     row = TrackingItem.query.filter_by(ladder_key=key).first()
     if row is not None:
-        if getattr(row, 'admin_removed', False):
-            raise ValueError('该梯号已被管理员移除，请联系管理员恢复')
-        if row.actual_ship_date:
+        if row.actual_ship_date or row.source_kind == 'actual_only':
             raise ValueError('该梯号已实发，不能重复加入')
         if row.plan_status == 'active':
             raise ValueError('该梯号已在发货明细中')
@@ -602,19 +600,30 @@ def add_weekly_ladder(user, payload):
                     'module_name': row.module_name or owner,
                 },
             )
-        flags = {flag for flag in row.flags() if not str(flag).startswith('plan_removed_')}
+        old_admin_removed = bool(getattr(row, 'admin_removed', False))
+        flags = {
+            flag for flag in row.flags()
+            if not str(flag).startswith('plan_removed_')
+            and not str(flag).startswith('admin_removed')
+        }
         flags.add('manual_added')
         row.set_flags(flags)
         row.plan_status = 'active'
         row.plan_removed_at = None
+        row.admin_removed = False
+        row.admin_removed_at = None
+        row.admin_removed_by = None
+        row.admin_removed_by_name = ''
+        row.admin_remove_reason = ''
+        row.admin_removed_prev_plan_status = ''
         row.plan_month = default_month()
         row.payment_ratio = contract.payment_ratio
         row.module_name = owner
         row.business_region = region
         _audit(user, 'weekly', 'manual_add', key,
-               old_values={'plan_status': 'removed'},
+               old_values={'plan_status': 'removed', 'admin_removed': old_admin_removed},
                new_values={'plan_status': 'active', 'module_name': owner,
-                           'source': '手工新增'})
+                           'source': '手工新增', 'admin_removed': False})
         try:
             db.session.commit()
         except IntegrityError:

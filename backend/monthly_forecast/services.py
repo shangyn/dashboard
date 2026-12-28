@@ -218,23 +218,29 @@ def _parse_iso_date(value):
         return None
 
 
-def _previous_month(data_month):
-    year, month = int(data_month[:4]), int(data_month[5:7])
-    if month == 1:
-        return f'{year - 1}-12'
-    return f'{year}-{month - 1:02d}'
-
-
-def _previous_detail_ladders(data_month):
-    """上月发货明细中的有效梯号；已移除的行不算，允许本月重新选择。"""
+def _shipped_ladders():
+    """全部历史已发货梯号：系统实发/计划外实发，或台账组 A 日期已填。"""
     from ship_tracking.models import TrackingItem
 
-    previous = _previous_month(data_month)
     rows = TrackingItem.query.filter(
-        TrackingItem.plan_month == previous,
-        TrackingItem.plan_status == 'active',
+        or_(
+            TrackingItem.actual_ship_date.isnot(None),
+            TrackingItem.source_kind == 'actual_only',
+        )
     ).all()
-    return {normalize_ladder(row.ladder_key or row.ladder_no) for row in rows if row.ladder_key or row.ladder_no}
+    shipped = {
+        normalize_ladder(row.ladder_key or row.ladder_no)
+        for row in rows if row.ladder_key or row.ladder_no
+    }
+    ledger_rows = LedgerContract.query.filter(
+        LedgerContract.source == 'ledger',
+        LedgerContract.delivery_date.isnot(None),
+    ).all()
+    for row in ledger_rows:
+        key = normalize_ladder(row.ladder_no)
+        if key:
+            shipped.add(key)
+    return shipped
 
 
 def _ship_within_month(value, data_month):
@@ -248,6 +254,7 @@ def list_candidates(module_name, data_month=None, keyword=None):
     """发货候选池：组A日期为空 + 未作废 + 台账来源
     排产条件：已排产，或 2026 年签订且排产日期为空
     额外：整梯发货日期（台账 AV 列）晚于填报月份的梯号不进候选（空值保留）
+    额外：全部历史已发货梯号不进候选
     排序：排产日期倒序（日期近的在前），同日按合同号 / 梯号数字升序
     """
     contracts = LedgerContract.query.filter(
@@ -279,11 +286,13 @@ def list_candidates(module_name, data_month=None, keyword=None):
     ]
 
     # 整梯发货日期（AV）不得晚于填报月份；与 delivery_date（AZ 组A日期）无关
-    previous_ladders = _previous_detail_ladders(data_month) if data_month else set()
     if data_month:
         rows = [c for c in rows if _ship_within_month(c.whole_ship_date, data_month)]
-        if previous_ladders:
-            rows = [c for c in rows if normalize_ladder(c.ladder_no) not in previous_ladders]
+
+    # 全部历史已发货梯号不再进入候选
+    shipped_ladders = _shipped_ladders()
+    if shipped_ladders:
+        rows = [c for c in rows if normalize_ladder(c.ladder_no) not in shipped_ladders]
 
     # 稳定排序：先按合同号 / 梯号数字升序，再按排产日期倒序
     rows.sort(key=lambda c: (
@@ -332,7 +341,6 @@ def list_candidates(module_name, data_month=None, keyword=None):
                     'whole_ship_date': _date_str(contract.whole_ship_date) if contract else '',
                     'product_status': (contract.product_status if contract else '') or '',
                     'outside_candidate_pool': True,
-                    'previous_detail': normalize_ladder(selection.ladder_no) in previous_ladders,
                 })
 
     if keyword:
@@ -381,18 +389,24 @@ def _ladder_natural_key(ladder):
     return (1, 0, text)
 
 
-def find_ledger_ladder(ladder_no):
+def _ledger_rows_for_ladder(ladder_no):
     """按梯号找台账行：先原样比对，再按归一化写法比对"""
     ladder = str(ladder_no or '').strip()
     if not ladder:
-        return None
-    row = LedgerContract.query.filter(LedgerContract.ladder_no == ladder).first()
-    if row is not None:
-        return row
+        return []
+    rows = LedgerContract.query.filter(LedgerContract.ladder_no == ladder).all()
+    if rows:
+        return rows
     normalized = normalize_ladder(ladder)
     if not normalized or normalized == ladder:
-        return None
-    return LedgerContract.query.filter(LedgerContract.ladder_no == normalized).first()
+        return []
+    return LedgerContract.query.filter(LedgerContract.ladder_no == normalized).all()
+
+
+def find_ledger_ladder(ladder_no):
+    """按梯号找台账行：先原样比对，再按归一化写法比对"""
+    rows = _ledger_rows_for_ladder(ladder_no)
+    return rows[0] if rows else None
 
 
 def _ladder_samples(contract_no, limit=10):
@@ -415,8 +429,8 @@ def validate_ladder(module_name, data_month, ladder_no):
     if not ladder:
         return {'ok': False, 'code': 'EMPTY', 'msg': '请输入梯号', 'row': None, 'suggestions': []}
 
-    contract = find_ledger_ladder(ladder)
-    if contract is None:
+    rows = _ledger_rows_for_ladder(ladder)
+    if not rows:
         samples = _ladder_samples(ladder.split('/')[0].strip())
         if samples:
             return {
@@ -428,17 +442,23 @@ def validate_ladder(module_name, data_month, ladder_no):
             'msg': '台账中无此梯号（请核对标的编号写法，如 DHT-261102T/1#）',
         }
 
+    valid_rows = [row for row in rows if (row.product_status or '') != '已作废']
+    if not valid_rows:
+        return {'ok': False, 'code': 'VOIDED', 'row': None, 'suggestions': [],
+                'msg': '该梯号台账已作废，不能加入发货明细'}
+    contract = rows[0] if (rows[0].product_status or '') != '已作废' else valid_rows[0]
+
     owner = resolve_module(contract, load_module_map())
     if owner != module_name:
         return {'ok': False, 'code': 'OTHER_MODULE',
                 'msg': '不属于本模块（台账归属：' + (owner or '未知') + '）',
                 'row': None, 'suggestions': []}
 
-    previous_ladders = _previous_detail_ladders(data_month)
-    if normalize_ladder(contract.ladder_no) in previous_ladders:
-        previous = _previous_month(data_month)
-        return {'ok': False, 'code': 'PREVIOUS_DETAIL',
-                'msg': f'该梯号已在 {previous} 发货明细中，{data_month} 将自动结转，无需重复填报',
+    shipped_ladders = _shipped_ladders()
+    if (any(row.delivery_date is not None for row in valid_rows)
+            or normalize_ladder(contract.ladder_no or ladder) in shipped_ladders):
+        return {'ok': False, 'code': 'SHIPPED',
+                'msg': '该梯号已发货，不能重复填报',
                 'row': None, 'suggestions': []}
 
     exists = ShipSelection.query.filter_by(
@@ -623,8 +643,7 @@ def save_draft(data_month, module_name, payload, user):
             ).all():
                 contracts[pending[c.ladder_no]] = c
         module_map = load_module_map()
-        previous_ladders = _previous_detail_ladders(data_month)
-        previous = _previous_month(data_month)
+        shipped_ladders = _shipped_ladders()
         for ladder in ladders:
             contract = contracts.get(ladder)
             existing = existing_by_ladder.get(ladder)
@@ -634,10 +653,13 @@ def save_draft(data_month, module_name, payload, user):
             reason = ''
             if contract is None:
                 reason = '台账中无此梯号'
+            elif (contract.product_status or '') == '已作废':
+                reason = '台账已作废'
             elif resolve_module(contract, module_map) != module_name:
                 reason = '不属于本模块'
-            elif normalize_ladder(contract.ladder_no) in previous_ladders:
-                reason = f'已在 {previous} 发货明细中，将自动结转'
+            elif (contract.delivery_date is not None
+                    or normalize_ladder(contract.ladder_no) in shipped_ladders):
+                reason = '已发货，不能重复填报'
 
             if reason:
                 if existing is not None:
