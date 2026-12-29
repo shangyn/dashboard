@@ -781,6 +781,7 @@ def _module_row(data_month, module_name):
     ship_amount = round(ship_amount + ((record.ship_manual_amount if record else 0.0) or 0.0), 2)
     return {
         'module_name': module_name,
+        'region': md.get_module_region(module_name) or '',
         'sign_units': (record.sign_units if record else 0.0) or 0.0,
         'sign_amount': (record.sign_amount if record else 0.0) or 0.0,
         'prod_units': (record.prod_units if record else 0.0) or 0.0,
@@ -809,6 +810,7 @@ def get_summary(data_month, modules=None):
         for key in METRIC_KEYS:
             total[key] = round(total[key] + (row.get(key) or 0.0), 2)
     total['module_name'] = '合计'
+    total['region'] = ''
     total['is_total'] = True
 
     return {'data_month': data_month, 'rows': rows, 'total': total}
@@ -816,7 +818,7 @@ def get_summary(data_month, modules=None):
 
 # 导出
 
-FORECAST_HEADERS = ['模块', '签单台数', '签单金额(万元)', '排产台数', '排产金额(万元)', '发货台数', '发货金额(万元)',
+FORECAST_HEADERS = ['大区', '模块', '签单台数', '签单金额(万元)', '排产台数', '排产金额(万元)', '发货台数', '发货金额(万元)',
                     '月回款额(万元)', '支付佣金(万元)', '支付安装费(万元)',
                     '差旅、招待费(万元)', '其他费用支出计划(万元)']
 SHIPPING_HEADERS = ['模块', '合同号', '梯号', '项目名称', '台数', '金额(万元)',
@@ -860,6 +862,7 @@ def export_forecast(data_month, modules=None):
 
     for row in summary['rows']:
         ws.append([
+            row.get('region') or '',
             row['module_name'],
             row['sign_units'], row['sign_amount'],
             row['prod_units'], row['prod_amount'],
@@ -870,6 +873,7 @@ def export_forecast(data_month, modules=None):
 
     total = summary['total']
     ws.append([
+        '',
         '合计',
         total['sign_units'], total['sign_amount'],
         total['prod_units'], total['prod_amount'],
@@ -879,7 +883,7 @@ def export_forecast(data_month, modules=None):
     ])
 
     _style_header(ws, len(FORECAST_HEADERS))
-    _set_widths(ws, [24, 12, 16, 12, 16, 12, 16, 14, 14, 14, 14, 18])
+    _set_widths(ws, [12, 24, 12, 16, 12, 16, 12, 16, 14, 14, 14, 14, 18])
 
     path = os.path.join(tempfile.gettempdir(), 'mf_forecast_' + data_month + '.xlsx')
     wb.save(path)

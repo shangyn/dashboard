@@ -61,6 +61,15 @@
           <el-option v-for="r in regions" :key="r" :label="r" :value="r" />
           <el-option label="按大区" value="__region_only__" />
         </el-select>
+        <el-button
+          v-if="isPersonal"
+          size="small"
+          type="primary"
+          plain
+          @click="exportDetail"
+        >
+          导出含配件明细
+        </el-button>
         <el-button size="small" type="primary" @click="exportExcel">导出Excel</el-button>
       </div>
     </div>
@@ -223,27 +232,8 @@ async function fetchData() {
   }
 }
 
-function exportExcel() {
+function downloadFile(url, filename) {
   const token = localStorage.getItem('token')
-  let url = isCompletion.value
-    ? '/api/contract-completion/annual-completion/export'
-    : '/api/contract-completion/two-year-comparison/export'
-
-  const params = []
-  if (isPersonal.value) params.push('include_personal=1')
-
-  if (isCompletion.value && completionRef.value && !completionRef.value.showExtra) {
-    params.push('hide_extra=1')
-  }
-
-  if (!isCompletion.value && tableRef.value && tableRef.value.hiddenKeys) {
-    const hidden = [...tableRef.value.hiddenKeys]
-    hidden.forEach(k => params.push('hidden=' + encodeURIComponent(k)))
-  }
-
-  if (params.length) url += '?' + params.join('&')
-
-  const filename = isCompletion.value ? '2026年合同完成情况表.xlsx' : '两年对比表.xlsx'
 
   // IE11: fetch() 不可用，使用 XMLHttpRequest + msSaveOrOpenBlob
   if (window.navigator.msSaveOrOpenBlob) {
@@ -277,6 +267,36 @@ function exportExcel() {
       URL.revokeObjectURL(a.href)
     })
     .catch(() => ElMessage.error('导出失败'))
+}
+
+function exportExcel() {
+  let url = isCompletion.value
+    ? '/api/contract-completion/annual-completion/export'
+    : '/api/contract-completion/two-year-comparison/export'
+
+  const params = []
+  if (isPersonal.value) params.push('include_personal=1')
+
+  if (isCompletion.value && completionRef.value && !completionRef.value.showExtra) {
+    params.push('hide_extra=1')
+  }
+
+  if (!isCompletion.value && tableRef.value && tableRef.value.hiddenKeys) {
+    const hidden = [...tableRef.value.hiddenKeys]
+    hidden.forEach(k => params.push('hidden=' + encodeURIComponent(k)))
+  }
+
+  if (params.length) url += '?' + params.join('&')
+
+  const filename = isCompletion.value ? '2026年合同完成情况表.xlsx' : '两年对比表.xlsx'
+  downloadFile(url, filename)
+}
+
+function exportDetail() {
+  downloadFile(
+    '/api/contract-completion/two-year-comparison/export-detail',
+    '含配件模块金额拆分明细.xlsx',
+  )
 }
 </script>
 

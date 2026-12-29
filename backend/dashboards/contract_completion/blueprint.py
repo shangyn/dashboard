@@ -12,6 +12,7 @@ from dashboards.contract_completion.services import (
     get_regions,
     get_two_year_comparison,
     export_two_year_comparison_xlsx,
+    export_two_year_comparison_detail_xlsx,
     get_annual_completion,
     export_annual_completion_xlsx,
 )
@@ -124,6 +125,22 @@ def api_export_two_year():
         )
         return send_file(filepath, as_attachment=True,
                          download_name='两年对比表.xlsx',
+                         mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    except Exception as e:
+        return jsonify(code=500, msg=str(e), data=None), 500
+
+
+@cc_bp.route('/api/contract-completion/two-year-comparison/export-detail', methods=['GET'])
+@jwt_required()
+def api_export_two_year_detail():
+    """导出含配件模块级金额拆分明细 Excel"""
+    try:
+        filepath = export_two_year_comparison_detail_xlsx(
+            include_personal=True,
+            fixed_cutoff_date=_fixed_cutoff_date(),
+        )
+        return send_file(filepath, as_attachment=True,
+                         download_name='含配件模块金额拆分明细.xlsx',
                          mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     except Exception as e:
         return jsonify(code=500, msg=str(e), data=None), 500

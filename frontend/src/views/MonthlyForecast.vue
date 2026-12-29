@@ -286,6 +286,11 @@
           <span class="mf-panel-count">共 {{ summaryRows.length }} 个模块</span>
         </div>
         <el-table :data="summaryWithTotal" size="small" class="mf-table" :row-class-name="summaryRowClass">
+          <el-table-column prop="region" label="大区" width="90" fixed>
+            <template #default="{ row }">
+              <span>{{ row.region || '-' }}</span>
+            </template>
+          </el-table-column>
           <el-table-column prop="module_name" label="模块" width="200" fixed />
           <el-table-column prop="sign_units" label="签单台数" width="100" align="right" />
           <el-table-column prop="sign_amount" label="签单金额(万元)" width="130" align="right" />

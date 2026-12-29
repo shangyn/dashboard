@@ -785,7 +785,8 @@ def _get_category(module_name):
     return md.get_category(module_name)
 
 
-def get_two_year_comparison(include_personal=False, fixed_cutoff_date=None):
+def get_two_year_comparison(include_personal=False, fixed_cutoff_date=None,
+                            collect_breakdown=False):
     """
     两年对比表 — 严格按照模板 Sheet 3 格式
     include_personal: 为 True 时（含配件视图），额外把报表a/b个人业绩、改造国家映射业绩、
@@ -795,6 +796,7 @@ def get_two_year_comparison(include_personal=False, fixed_cutoff_date=None):
     行结构：以国家映射表为准，按大区→模块分组，含小计行、商贸行、国际总计
 
     缓存策略：基于数据指纹（表行数+日期），数据未变时直接返回缓存。
+    collect_breakdown: 为 True 时额外返回模块级金额拆分，不写入页面缓存。
     """
     global _two_year_cache, _two_year_fingerprint
 
@@ -803,7 +805,9 @@ def get_two_year_comparison(include_personal=False, fixed_cutoff_date=None):
     # 检查缓存（fingerprint + include_personal 区分两套缓存）
     fp = _get_data_fingerprint(dates['cutoff'])
     cache_key = (fp, include_personal)
-    if _two_year_fingerprint == cache_key and _two_year_cache is not None:
+    if (not collect_breakdown
+            and _two_year_fingerprint == cache_key
+            and _two_year_cache is not None):
         return _two_year_cache
 
     # 数据截止日期：默认昨天（当天数据通常尚未入库），或固定日期
@@ -933,6 +937,44 @@ def get_two_year_comparison(include_personal=False, fixed_cutoff_date=None):
             'payment_prev': 0.0, 'payment_curr': 0.0,
         })
 
+    breakdown = {}
+
+    def _bd_entry(region, module, suffix, metric):
+        key = (region, module, suffix, metric)
+        entry = breakdown.get(key)
+        if entry is None:
+            entry = {
+                'base_raw': 0.0,
+                'trade_module_override': 0.0,
+                'shipment_override': 0.0,
+                'base_adopted': 0.0,
+                'renovation': 0.0,
+                'personal': 0.0,
+                'trade_company': 0.0,
+                'install': 0.0,
+            }
+            breakdown[key] = entry
+        return entry
+
+    def _bd_add(region, module, suffix, metric, component, amount):
+        if not collect_breakdown or not amount:
+            return
+        _bd_entry(region, module, suffix, metric)[component] += amount
+
+    def _bd_set(region, module, suffix, metric, component, amount):
+        if not collect_breakdown:
+            return
+        _bd_entry(region, module, suffix, metric)[component] = amount
+
+    def _bd_field(region, module, field, component, amount):
+        if not collect_breakdown or not amount:
+            return
+        for _metric in ('sign_amount', 'schedule_amount', 'ship_amount', 'payment'):
+            prefix = _metric + '_'
+            if field.startswith(prefix):
+                _bd_add(region, module, field[len(prefix):], _metric, component, amount)
+                return
+
     # 遍历台账（排除已作废）
     ledger_rows = LedgerContract.query.filter(
         LedgerContract.source.in_(['ledger', 'report_a', 'report_b']),
@@ -980,17 +1022,20 @@ def get_two_year_comparison(include_personal=False, fixed_cutoff_date=None):
         d = _ensure(region, module)
         # 判断是否为真正改造梯（product_type含"改造"），其台数需从国际总计中排除
         is_true_gaizao = bool(product_type and '改造' in str(product_type))
+        base_amt = contract_amount_rmb or 0
 
         # 签订
         if sign_date:
             if prev_start <= sign_date <= prev_end:
                 d['sign_units_prev'] += unit_count or 0
                 d['sign_amount_prev'] += contract_amount_rmb or 0
+                _bd_add(region, module, 'prev', 'sign_amount', 'base_raw', base_amt)
                 if is_true_gaizao:
                     gaizao_true_units['sign_units_prev'] += unit_count or 0
             if curr_start <= sign_date <= curr_end:
                 d['sign_units_curr'] += unit_count or 0
                 d['sign_amount_curr'] += contract_amount_rmb or 0
+                _bd_add(region, module, 'curr', 'sign_amount', 'base_raw', base_amt)
                 if is_true_gaizao:
                     gaizao_true_units['sign_units_curr'] += unit_count or 0
 
@@ -999,11 +1044,13 @@ def get_two_year_comparison(include_personal=False, fixed_cutoff_date=None):
             if prev_start <= schedule_date <= prev_end:
                 d['schedule_units_prev'] += unit_count or 0
                 d['schedule_amount_prev'] += contract_amount_rmb or 0
+                _bd_add(region, module, 'prev', 'schedule_amount', 'base_raw', base_amt)
                 if is_true_gaizao:
                     gaizao_true_units['schedule_units_prev'] += unit_count or 0
             if curr_start <= schedule_date <= curr_end:
                 d['schedule_units_curr'] += unit_count or 0
                 d['schedule_amount_curr'] += contract_amount_rmb or 0
+                _bd_add(region, module, 'curr', 'schedule_amount', 'base_raw', base_amt)
                 if is_true_gaizao:
                     gaizao_true_units['schedule_units_curr'] += unit_count or 0
 
@@ -1012,11 +1059,13 @@ def get_two_year_comparison(include_personal=False, fixed_cutoff_date=None):
             if prev_start <= delivery_date <= prev_end:
                 d['ship_units_prev'] += unit_count or 0
                 d['ship_amount_prev'] += contract_amount_rmb or 0
+                _bd_add(region, module, 'prev', 'ship_amount', 'base_raw', base_amt)
                 if is_true_gaizao:
                     gaizao_true_units['ship_units_prev'] += unit_count or 0
             if curr_start <= delivery_date <= curr_end:
                 d['ship_units_curr'] += unit_count or 0
                 d['ship_amount_curr'] += contract_amount_rmb or 0
+                _bd_add(region, module, 'curr', 'ship_amount', 'base_raw', base_amt)
                 if is_true_gaizao:
                     gaizao_true_units['ship_units_curr'] += unit_count or 0
 
@@ -1102,8 +1151,10 @@ def get_two_year_comparison(include_personal=False, fixed_cutoff_date=None):
         if payment_date:
             if prev_start <= payment_date <= prev_end:
                 d['payment_prev'] += amt
+                _bd_add(pregion, pmodule, 'prev', 'payment', 'base_raw', amt)
             if curr_start <= payment_date <= curr_end:
                 d['payment_curr'] += amt
+                _bd_add(pregion, pmodule, 'curr', 'payment', 'base_raw', amt)
         if include_personal and payment_date and pmodule == renovation_module:
             target = renovation_target_by_contract.get(contract_no)
             if target:
@@ -1254,7 +1305,7 @@ def get_two_year_comparison(include_personal=False, fixed_cutoff_date=None):
     from dashboards.contract_completion.models import ShipmentData
     _shipment_by_module = {}
     for (_sk_r, _sk_m), _sk_d in agg.items():
-        _shipment_by_module.setdefault(_sk_m, _sk_d)  # 模块名 → 条目；重复模块取第一个
+        _shipment_by_module.setdefault(_sk_m, (_sk_r, _sk_d))  # 重复模块取第一个
     renovation_module = md.get_renovation_module()
     for _sd in ShipmentData.query.filter_by(data_year=2025).all():
         raw_module = _sd.module_name or ''
@@ -1263,11 +1314,14 @@ def get_two_year_comparison(include_personal=False, fixed_cutoff_date=None):
         resolved_module = md.resolve_active_module_name(raw_module) or raw_module
         if not _is_active_summary_module(resolved_module):
             continue
-        _entry = _shipment_by_module.get(resolved_module)
-        if _entry is None:
+        _shipment_entry = _shipment_by_module.get(resolved_module)
+        if _shipment_entry is None:
             continue  # Excel 有、但当前映射/指标里没有的模块，安全跳过
+        _sk_r, _entry = _shipment_entry
         _entry['ship_units_prev'] = int(_sd.ship_units or 0)
         _entry['ship_amount_prev'] = float(_sd.ship_amount or 0)  # 元；_make_row 内 _wan 会 /10000 取整
+        _bd_set(_sk_r, resolved_module, 'prev', 'ship_amount', 'shipment_override',
+                float(_sd.ship_amount or 0))
         # 改造模块的台数需从「国际总计」发货台数中排除（与签订/排产台数口径一致）
         if renovation_module and resolved_module == renovation_module:
             gaizao_true_units['ship_units_prev'] += int(_sd.ship_units or 0)
@@ -1289,15 +1343,35 @@ def get_two_year_comparison(include_personal=False, fixed_cutoff_date=None):
             d = _ensure(tregion, tmod)
             if td.sign_amount:
                 d[f'sign_amount_{suffix}'] = td.sign_amount
+                _bd_set(tregion, tmod, suffix, 'sign_amount', 'trade_module_override',
+                        td.sign_amount)
             if td.schedule_amount:
                 d[f'schedule_amount_{suffix}'] = td.schedule_amount
+                _bd_set(tregion, tmod, suffix, 'schedule_amount', 'trade_module_override',
+                        td.schedule_amount)
             if td.ship_amount:
                 d[f'ship_amount_{suffix}'] = td.ship_amount
+                _bd_set(tregion, tmod, suffix, 'ship_amount', 'trade_module_override',
+                        td.ship_amount)
             if td.payment_amount:
                 d[f'payment_{suffix}'] = td.payment_amount
+                _bd_set(tregion, tmod, suffix, 'payment', 'trade_module_override',
+                        td.payment_amount)
 
     _inject_trade_data(year_prev, 'prev')
     _inject_trade_data(year_curr, 'curr')
+
+    if collect_breakdown:
+        for (region, module), d in agg.items():
+            for suffix in ('prev', 'curr'):
+                for metric, field in (
+                    ('sign_amount', f'sign_amount_{suffix}'),
+                    ('schedule_amount', f'schedule_amount_{suffix}'),
+                    ('ship_amount', f'ship_amount_{suffix}'),
+                    ('payment', f'payment_{suffix}'),
+                ):
+                    _bd_set(region, module, suffix, metric, 'base_adopted',
+                            d.get(field) or 0.0)
 
     def _sum_entries(entries):
         total = {}
@@ -1324,20 +1398,26 @@ def get_two_year_comparison(include_personal=False, fixed_cutoff_date=None):
         pd = _ensure(pregion, pmodule)
         pd['ship_amount_prev'] += amounts['prev']
         pd['ship_amount_curr'] += amounts['curr']
+        _bd_add(pregion, pmodule, 'prev', 'ship_amount', 'personal', amounts['prev'])
+        _bd_add(pregion, pmodule, 'curr', 'ship_amount', 'personal', amounts['curr'])
 
     if include_personal:
         for target, amounts in personal_extra_agg.items():
             pd = _ensure(*target)
+            region, module = target
             for field, value in amounts.items():
                 if value:
                     pd[field] += value
+                    _bd_field(region, module, field, 'personal', value)
 
         # 改造额外业绩：在发货/商贸模块级覆盖之后追加，确保不会被冲掉
         for target, amounts in renovation_extra_agg.items():
             rd = _ensure(*target)
+            region, module = target
             for field, value in amounts.items():
                 if value:
                     rd[field] += value
+                    _bd_field(region, module, field, 'renovation', value)
 
         # 商贸公司合同统计：按模块追加签订/排产/发货/回款，不覆盖现有数据
         def _inject_trade_company_summary(year, suffix):
@@ -1351,12 +1431,20 @@ def get_two_year_comparison(include_personal=False, fixed_cutoff_date=None):
                 d = _ensure(tregion, tmod)
                 if ts.sign_amount:
                     d[f'sign_amount_{suffix}'] += float(ts.sign_amount or 0)
+                    _bd_add(tregion, tmod, suffix, 'sign_amount', 'trade_company',
+                            float(ts.sign_amount or 0))
                 if ts.schedule_amount:
                     d[f'schedule_amount_{suffix}'] += float(ts.schedule_amount or 0)
+                    _bd_add(tregion, tmod, suffix, 'schedule_amount', 'trade_company',
+                            float(ts.schedule_amount or 0))
                 if ts.ship_amount:
                     d[f'ship_amount_{suffix}'] += float(ts.ship_amount or 0)
+                    _bd_add(tregion, tmod, suffix, 'ship_amount', 'trade_company',
+                            float(ts.ship_amount or 0))
                 if ts.payment_amount:
                     d[f'payment_{suffix}'] += float(ts.payment_amount or 0)
+                    _bd_add(tregion, tmod, suffix, 'payment', 'trade_company',
+                            float(ts.payment_amount or 0))
 
         _inject_trade_company_summary(year_prev, 'prev')
         _inject_trade_company_summary(year_curr, 'curr')
@@ -1374,18 +1462,22 @@ def get_two_year_comparison(include_personal=False, fixed_cutoff_date=None):
                     amount = float(row.sign_amount or 0)
                     d[f'sign_amount_{suffix}'] += amount
                     install_grand_raw[f'sign_amount_{suffix}'] += amount
+                    _bd_add(tregion, tmod, suffix, 'sign_amount', 'install', amount)
                 if row.schedule_amount:
                     amount = float(row.schedule_amount or 0)
                     d[f'schedule_amount_{suffix}'] += amount
                     install_grand_raw[f'schedule_amount_{suffix}'] += amount
+                    _bd_add(tregion, tmod, suffix, 'schedule_amount', 'install', amount)
                 if row.ship_amount:
                     amount = float(row.ship_amount or 0)
                     d[f'ship_amount_{suffix}'] += amount
                     install_grand_raw[f'ship_amount_{suffix}'] += amount
+                    _bd_add(tregion, tmod, suffix, 'ship_amount', 'install', amount)
                 if row.payment_amount:
                     amount = float(row.payment_amount or 0)
                     d[f'payment_{suffix}'] += amount
                     install_grand_raw[f'payment_{suffix}'] += amount
+                    _bd_add(tregion, tmod, suffix, 'payment', 'install', amount)
 
         _inject_install_module_data(year_prev, 'prev')
         _inject_install_module_data(year_curr, 'curr')
@@ -1443,6 +1535,64 @@ def get_two_year_comparison(include_personal=False, fixed_cutoff_date=None):
     if grand_raw:
         rows.append(_make_row('grand_total', '', '国际总计', grand_raw))
 
+    breakdown_rows = []
+    if collect_breakdown:
+        metric_specs = (
+            ('sign_amount', '签订', 'sign_amount', 'sign_total', 'overseas_diff'),
+            ('schedule_amount', '排产', 'schedule_amount', 'schedule_total',
+             'schedule_overseas_diff'),
+            ('ship_amount', '发货', 'ship_amount', 'ship_total', 'ship_overseas_diff'),
+            ('payment', '回款', 'payment', 'payment_total', 'overseas_payment'),
+        )
+
+        def _to_wan(value):
+            return (value or 0.0) / 10000.0
+
+        for row in rows:
+            if row.get('type') != 'data':
+                continue
+            for metric, metric_label, dom_prefix, total_prefix, od_prefix in metric_specs:
+                for suffix, year_value in (('prev', year_prev), ('curr', year_curr)):
+                    bd = breakdown.get(
+                        (row.get('region') or '', row.get('module') or '', suffix, metric)
+                    ) or {}
+                    base_raw = _to_wan(bd.get('base_raw'))
+                    trade_override = _to_wan(bd.get('trade_module_override'))
+                    shipment_override = _to_wan(bd.get('shipment_override'))
+                    base_adopted = _to_wan(bd.get('base_adopted'))
+                    renovation = _to_wan(bd.get('renovation'))
+                    personal = _to_wan(bd.get('personal'))
+                    trade_company = _to_wan(bd.get('trade_company'))
+                    install = _to_wan(bd.get('install'))
+                    overseas = row.get(f'{od_prefix}_{suffix}') or 0
+                    detail_total = (
+                        base_adopted + renovation + personal + trade_company
+                        + install + overseas
+                    )
+                    page_domestic = row.get(f'{dom_prefix}_{suffix}') or 0
+                    page_total = row.get(f'{total_prefix}_{suffix}') or 0
+                    breakdown_rows.append({
+                        'year': year_value,
+                        'region': row.get('region') or '',
+                        'module': row.get('module') or '',
+                        'metric': metric_label,
+                        'base_raw': base_raw,
+                        'trade_module_override': trade_override,
+                        'shipment_override': shipment_override,
+                        'base_adopted': base_adopted,
+                        'renovation': renovation,
+                        'personal': personal,
+                        'trade_company': trade_company,
+                        'install': install,
+                        'overseas_diff': overseas,
+                        'detail_total': detail_total,
+                        'page_domestic': page_domestic,
+                        'page_total': page_total,
+                        'difference': page_total - detail_total,
+                        'included_grand': base_adopted + overseas + install,
+                        'excluded_extra': renovation + personal + trade_company,
+                    })
+
     result = {
         'title': '国贸签订、排产、发货两年对比',
         'date_prev_end': prev_end.strftime('%Y-%m-%d'),
@@ -1454,9 +1604,12 @@ def get_two_year_comparison(include_personal=False, fixed_cutoff_date=None):
         'rows': rows,
     }
 
-    # 存入缓存
-    _two_year_cache = result
-    _two_year_fingerprint = cache_key
+    if collect_breakdown:
+        result['breakdown'] = breakdown_rows
+    else:
+        # 存入缓存（明细导出不覆盖页面缓存）
+        _two_year_cache = result
+        _two_year_fingerprint = cache_key
 
     return result
 
@@ -1767,6 +1920,131 @@ def export_two_year_comparison_xlsx(hidden_metric_ids=None, include_personal=Fal
     # 保存
     import os, tempfile
     tmp = os.path.join(tempfile.gettempdir(), 'two_year_comparison.xlsx')
+    wb.save(tmp)
+    return tmp
+
+
+def export_two_year_comparison_detail_xlsx(include_personal=True, fixed_cutoff_date=None):
+    """导出含配件模块级金额拆分 Excel，返回文件路径。"""
+    import os
+    import tempfile
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    from openpyxl.utils import get_column_letter
+
+    data = get_two_year_comparison(
+        include_personal=include_personal,
+        fixed_cutoff_date=fixed_cutoff_date,
+        collect_breakdown=True,
+    )
+    breakdown_rows = data.get('breakdown') or []
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = '模块金额拆分'
+
+    headers = [
+        '年份', '大区', '模块', '指标',
+        '基础台账(万元)', '商贸/配件基础汇总覆盖(万元)', '2025发货额覆盖(万元)',
+        '基础采用值(万元)', '改造追加(万元)', '配件追加(万元)', '商贸追加(万元)',
+        '安装追加(万元)', '海外差额(万元)', '明细合计(万元)', '页面国内额(万元)',
+        '页面合计(万元)', '差异(万元)', '计入国际总计(万元)',
+        '不计入国际总计追加(万元)',
+    ]
+    ws.append(headers)
+
+    header_font = Font(name='微软雅黑', bold=True, size=10)
+    header_fill = PatternFill('solid', fgColor='EEF2F7')
+    data_font = Font(name='微软雅黑', size=10)
+    center_align = Alignment(horizontal='center', vertical='center', wrap_text=True)
+    left_align = Alignment(horizontal='left', vertical='center')
+    thin_border = Border(
+        left=Side(style='thin'), right=Side(style='thin'),
+        top=Side(style='thin'), bottom=Side(style='thin')
+    )
+    diff_fill = PatternFill('solid', fgColor='FCE4D6')
+
+    col_widths = [8, 10, 24, 8, 14, 22, 18, 14, 12, 12, 12, 12, 12, 14, 14, 14, 10, 16, 20]
+    for index, width in enumerate(col_widths, start=1):
+        ws.column_dimensions[get_column_letter(index)].width = width
+
+    for cell in ws[1]:
+        cell.font = header_font
+        cell.fill = header_fill
+        cell.alignment = center_align
+        cell.border = thin_border
+    ws.row_dimensions[1].height = 30
+
+    for row_data in breakdown_rows:
+        values = [
+            row_data['year'], row_data['region'], row_data['module'],
+            row_data['metric'],
+            round(row_data['base_raw'], 2),
+            round(row_data['trade_module_override'], 2),
+            round(row_data['shipment_override'], 2),
+            round(row_data['base_adopted'], 2),
+            round(row_data['renovation'], 2),
+            round(row_data['personal'], 2),
+            round(row_data['trade_company'], 2),
+            round(row_data['install'], 2),
+            round(row_data['overseas_diff'], 2),
+            round(row_data['detail_total'], 2),
+            row_data['page_domestic'],
+            row_data['page_total'],
+            round(row_data['difference'], 2),
+            round(row_data['included_grand'], 2),
+            round(row_data['excluded_extra'], 2),
+        ]
+        ws.append(values)
+        current_row = ws.max_row
+        for col in range(1, len(headers) + 1):
+            cell = ws.cell(row=current_row, column=col)
+            cell.font = data_font
+            cell.border = thin_border
+            cell.alignment = left_align if col in (2, 3) else center_align
+            if col >= 5:
+                cell.number_format = '0.00'
+        if abs(row_data['difference']) > 0.51:
+            ws.cell(row=current_row, column=17).fill = diff_fill
+
+    ws.freeze_panes = 'A2'
+    ws.auto_filter.ref = f'A1:{get_column_letter(len(headers))}{ws.max_row}'
+
+    note_ws = wb.create_sheet('口径说明')
+    note_ws.column_dimensions['A'].width = 120
+    note_lines = [
+        ('含配件模块金额拆分明细', True),
+        ('适用页面：增长看板（含配件）、两年对比（含配件）、年度完成比（含配件）。', False),
+        (f'统计区间：{data["year_prev"]}-01-01 ~ {data["date_prev_end"]}；'
+         f'{data["year_curr"]}-01-01 ~ {data["date_curr_end"]}。', False),
+        ('', False),
+        ('字段口径：', True),
+        ('基础台账(万元)：台账合同（ledger）及报表a/b原始基础金额，元÷10000，未取整。', False),
+        ('商贸/配件基础汇总覆盖(万元)：cc_trade_module_data 中非零字段的覆盖值；覆盖不是追加。', False),
+        ('2025发货额覆盖(万元)：cc_shipment_data 的2025发货额覆盖值；覆盖不是追加。', False),
+        ('基础采用值(万元)：基础台账经上述覆盖后的值，作为后续追加的计算基数。', False),
+        ('改造追加(万元)：改造合同按国家映射追加到目标模块的签排发回款；不计入国际总计，不加台数。', False),
+        ('配件追加(万元)：报表a/b个人业绩按个人模块追加的金额；不计入国际总计；报表a/b基础行已在配件模块。', False),
+        ('商贸追加(万元)：cc_trade_company_summary 模块汇总追加值；不计入国际总计。', False),
+        ('安装追加(万元)：cc_install_module_data 模块汇总追加值；计入国际总计。', False),
+        ('海外差额(万元)：cc_overseas_diff，万元。', False),
+        ('明细合计(万元) = 基础采用值 + 改造追加 + 配件追加 + 商贸追加 + 安装追加 + 海外差额。', False),
+        ('页面国内额(万元)、页面合计(万元)：页面最终显示值，页面按模块逐项取整到万元。', False),
+        ('差异(万元) = 页面合计 - 明细合计；±0.5 以内属于页面取整差异。', False),
+        ('计入国际总计(万元) = 基础采用值 + 海外差额 + 安装追加。', False),
+        ('不计入国际总计追加(万元) = 改造追加 + 配件追加 + 商贸追加。', False),
+        ('', False),
+        ('排除/边界：', True),
+        ('已作废合同不参与；回款排除抵佣金、手续费、新加坡分公司(关联方)、DHN/YBN合同。', False),
+        ('改造原有基础值仍在改造模块，追加到目标模块属于模块级分配，国际总计不重复计入。', False),
+        ('页面金额按万元整数显示；明细列保留未取整值，便于核对。', False),
+    ]
+    for line_index, (line_text, is_bold) in enumerate(note_lines, start=1):
+        cell = note_ws.cell(row=line_index, column=1, value=line_text)
+        cell.font = Font(name='微软雅黑', bold=is_bold, size=10)
+        cell.alignment = Alignment(vertical='top', wrap_text=True)
+
+    tmp = os.path.join(tempfile.gettempdir(), 'two_year_comparison_detail.xlsx')
     wb.save(tmp)
     return tmp
 
