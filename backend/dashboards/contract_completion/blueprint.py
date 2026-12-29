@@ -1,7 +1,7 @@
 """
 合同完成情况表 — API Blueprint
 """
-from flask import Blueprint, request, jsonify, send_file
+from flask import Blueprint, current_app, request, jsonify, send_file
 from flask_jwt_extended import jwt_required
 from dashboards.contract_completion.services import (
     get_region_summary,
@@ -17,6 +17,10 @@ from dashboards.contract_completion.services import (
 )
 
 cc_bp = Blueprint('contract_completion', __name__)
+
+
+def _fixed_cutoff_date():
+    return current_app.config.get('CONTRACT_COMPLETION_FIXED_CUTOFF') or None
 
 
 @cc_bp.route('/api/contract-completion/region-summary', methods=['GET'])
@@ -94,10 +98,13 @@ def api_regions():
 @cc_bp.route('/api/contract-completion/two-year-comparison', methods=['GET'])
 @jwt_required()
 def api_two_year_comparison():
-    """两年对比表（无需参数，日期自动取当日）；?include_personal=1 额外计入报表a个人业绩"""
+    """两年对比表；?include_personal=1 额外计入报表a个人业绩"""
     try:
         include_personal = request.args.get('include_personal', '0') == '1'
-        data = get_two_year_comparison(include_personal=include_personal)
+        data = get_two_year_comparison(
+            include_personal=include_personal,
+            fixed_cutoff_date=_fixed_cutoff_date(),
+        )
         return jsonify(code=200, msg='success', data=data), 200
     except Exception as e:
         return jsonify(code=500, msg=str(e), data=None), 500
@@ -110,7 +117,11 @@ def api_export_two_year():
     try:
         hidden = request.args.getlist('hidden') or None
         include_personal = request.args.get('include_personal', '0') == '1'
-        filepath = export_two_year_comparison_xlsx(hidden_metric_ids=hidden, include_personal=include_personal)
+        filepath = export_two_year_comparison_xlsx(
+            hidden_metric_ids=hidden,
+            include_personal=include_personal,
+            fixed_cutoff_date=_fixed_cutoff_date(),
+        )
         return send_file(filepath, as_attachment=True,
                          download_name='两年对比表.xlsx',
                          mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
@@ -124,7 +135,10 @@ def api_annual_completion():
     """2026年合同完成情况表；?include_personal=1 额外计入报表a个人业绩"""
     try:
         include_personal = request.args.get('include_personal', '0') == '1'
-        data = get_annual_completion(include_personal=include_personal)
+        data = get_annual_completion(
+            include_personal=include_personal,
+            fixed_cutoff_date=_fixed_cutoff_date(),
+        )
         return jsonify(code=200, msg='success', data=data), 200
     except Exception as e:
         return jsonify(code=500, msg=str(e), data=None), 500
@@ -137,7 +151,11 @@ def api_export_annual_completion():
     try:
         hide_extra = request.args.get('hide_extra') == '1'
         include_personal = request.args.get('include_personal', '0') == '1'
-        filepath = export_annual_completion_xlsx(hide_extra=hide_extra, include_personal=include_personal)
+        filepath = export_annual_completion_xlsx(
+            hide_extra=hide_extra,
+            include_personal=include_personal,
+            fixed_cutoff_date=_fixed_cutoff_date(),
+        )
         return send_file(filepath, as_attachment=True,
                          download_name='2026年合同完成情况表.xlsx',
                          mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')

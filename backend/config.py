@@ -45,6 +45,11 @@ class Config:
     UPLOAD_FOLDER = os.path.join(BASE_DIR, 'uploads')
     DASHBOARD_OUTPUT_DIR = os.path.join(BASE_DIR, 'var', 'dashboards')
 
+    # 两年对比 / 年度完成比固定截止日：YYYY-MM-DD；默认空，恢复“截至前一天”。
+    CONTRACT_COMPLETION_FIXED_CUTOFF = os.environ.get(
+        'CONTRACT_COMPLETION_FIXED_CUTOFF', ''
+    ).strip()
+
     # 经营助手：默认开启入口，默认不启用外部模型；关闭总开关不影响现有模块。
     ASSISTANT_ENABLED = os.environ.get('ASSISTANT_ENABLED', '1') == '1'
     ASSISTANT_MODEL_ENABLED = os.environ.get('ASSISTANT_MODEL_ENABLED', '0') == '1'

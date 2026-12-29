@@ -25,7 +25,42 @@ _two_year_fingerprint = None    # 缓存时的数据指纹
 _RENOVATION_SHIP_SPLIT_MIN_YEAR = 2026
 
 
-def _get_data_fingerprint():
+def _normalize_fixed_cutoff(value):
+    """将配置值归一化为 date；空值/off 返回 None（动态取昨天）。"""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    text = str(value).strip()
+    if not text or text.lower() in ('off', 'none', 'dynamic'):
+        return None
+    try:
+        return date.fromisoformat(text)
+    except ValueError as exc:
+        raise ValueError('CONTRACT_COMPLETION_FIXED_CUTOFF 必须是 YYYY-MM-DD 格式日期') from exc
+
+
+def _resolve_two_year_dates(fixed_cutoff_date=None):
+    """解析两年对比的起止日期；固定模式与默认动态模式共用同一套区间算法。"""
+    fixed_cutoff = _normalize_fixed_cutoff(fixed_cutoff_date)
+    cutoff = fixed_cutoff or (date.today() - timedelta(days=1))
+    year_curr = cutoff.year
+    year_prev = cutoff.year - 1
+    return {
+        'cutoff': cutoff,
+        'year_curr': year_curr,
+        'year_prev': year_prev,
+        'curr_start': date(year_curr, 1, 1),
+        'curr_end': cutoff,
+        'prev_start': date(year_prev, 1, 1),
+        'prev_end': date(year_prev, cutoff.month, cutoff.day),
+        'is_fixed': fixed_cutoff is not None,
+    }
+
+
+def _get_data_fingerprint(cutoff_date=None):
     """快速生成数据指纹（行数 + 最近上传时间），用于判断缓存是否失效。
 
     注意：必须包含「最近上传时间」。海外差额/商贸数据等上传是"同规模全量替换"
@@ -58,7 +93,7 @@ def _get_data_fingerprint():
         _sig(InstallModuleData),
         _sig(OverseasDiff),
         _sig(ShipmentData),
-        (date.today() - timedelta(days=1)).isoformat(),
+        (cutoff_date or (date.today() - timedelta(days=1))).isoformat(),
     ]
     for model, column in (
         (ModuleMaster, 'updated_at'),
@@ -750,35 +785,38 @@ def _get_category(module_name):
     return md.get_category(module_name)
 
 
-def get_two_year_comparison(include_personal=False):
+def get_two_year_comparison(include_personal=False, fixed_cutoff_date=None):
     """
     两年对比表 — 严格按照模板 Sheet 3 格式
     include_personal: 为 True 时（含配件视图），额外把报表a/b个人业绩、改造国家映射业绩、
                       商贸公司合同统计、安装台账签排发及回款追加到各大区模块
-    日期动态计算：当年1月1日~今日，去年1月1日~去年同日
+    日期口径：默认当年1月1日~昨天、去年1月1日~去年同日；传入 fixed_cutoff_date 时
+    当年截至固定日期，去年截至上年同月同日。
     行结构：以国家映射表为准，按大区→模块分组，含小计行、商贸行、国际总计
 
     缓存策略：基于数据指纹（表行数+日期），数据未变时直接返回缓存。
     """
     global _two_year_cache, _two_year_fingerprint
 
+    dates = _resolve_two_year_dates(fixed_cutoff_date)
+
     # 检查缓存（fingerprint + include_personal 区分两套缓存）
-    fp = _get_data_fingerprint()
+    fp = _get_data_fingerprint(dates['cutoff'])
     cache_key = (fp, include_personal)
     if _two_year_fingerprint == cache_key and _two_year_cache is not None:
         return _two_year_cache
 
-    # 数据截止日期 = 昨天（当天数据通常尚未入库）
-    cutoff = date.today() - timedelta(days=1)
-    year_curr = cutoff.year
-    year_prev = cutoff.year - 1
+    # 数据截止日期：默认昨天（当天数据通常尚未入库），或固定日期
+    cutoff = dates['cutoff']
+    year_curr = dates['year_curr']
+    year_prev = dates['year_prev']
 
-    # 今年范围：1月1日 ~ 昨天
-    curr_start = date(year_curr, 1, 1)
-    curr_end = cutoff
+    # 今年范围：1月1日 ~ 截止日
+    curr_start = dates['curr_start']
+    curr_end = dates['curr_end']
     # 去年范围：1月1日 ~ 去年同日
-    prev_start = date(year_prev, 1, 1)
-    prev_end = date(year_prev, cutoff.month, cutoff.day)
+    prev_start = dates['prev_start']
+    prev_end = dates['prev_end']
 
     # 加载国家映射表
     mapping = _load_mapping()
@@ -1440,23 +1478,32 @@ _ACTUAL_FIELD = {
 _METRIC_KEYS = ['sign_units', 'sign_amount', 'schedule_units', 'schedule_amount', 'ship_units', 'ship_amount', 'payment']
 
 
-def get_annual_completion(include_personal=False):
+def get_annual_completion(include_personal=False, fixed_cutoff_date=None):
     """
     2026年合同完成情况表
     复用两年对比的聚合结果，合并硬编码年度指标，计算完成全年比。
     金额指标使用 _total 字段（含海外差额）。
     """
-    base = get_two_year_comparison(include_personal=include_personal)
+    base = get_two_year_comparison(
+        include_personal=include_personal,
+        fixed_cutoff_date=fixed_cutoff_date,
+    )
     rows = base['rows']
-    today = date.today()
-    data_date = today - timedelta(days=1)
+    fixed_cutoff = _normalize_fixed_cutoff(fixed_cutoff_date)
+    if fixed_cutoff is not None:
+        data_date = fixed_cutoff
+        target_year = base['year_curr']
+    else:
+        today = date.today()
+        data_date = today - timedelta(days=1)
+        target_year = today.year
 
     def _ratio(actual, target):
         if target == 0 or target is None:
             return None
         return round(actual / target, 4)
 
-    annual_targets = md.get_annual_targets(today.year)
+    annual_targets = md.get_annual_targets(target_year)
     person_map = md.get_person_map()
 
     # 预计算各区域的子模块指标合计，用于 subtotal 行
@@ -1547,7 +1594,7 @@ def get_annual_completion(include_personal=False):
     return {
         'title': '2026年海外市场经营系统合同完成情况',
         'data_date': data_date.strftime('%Y-%m-%d'),
-        'year': today.year,
+        'year': target_year,
         'metric_keys': _METRIC_KEYS,
         'region_order': region_order,
         'rows': result_rows,
@@ -1557,7 +1604,8 @@ def get_annual_completion(include_personal=False):
 
 # ── Excel 导出 ──────────────────────────────────────────
 
-def export_two_year_comparison_xlsx(hidden_metric_ids=None, include_personal=False):
+def export_two_year_comparison_xlsx(hidden_metric_ids=None, include_personal=False,
+                                     fixed_cutoff_date=None):
     """生成两年对比表 Excel 文件（所有数值为硬编码，与页面显示一致），返回文件路径
     hidden_metric_ids: 要隐藏的指标ID列表，如 ['sign_amount', 'overseas_diff']
     """
@@ -1565,7 +1613,10 @@ def export_two_year_comparison_xlsx(hidden_metric_ids=None, include_personal=Fal
     from openpyxl.styles import Font, PatternFill, Alignment, Border, Side, numbers
     from openpyxl.utils import get_column_letter
 
-    data = get_two_year_comparison(include_personal=include_personal)
+    data = get_two_year_comparison(
+        include_personal=include_personal,
+        fixed_cutoff_date=fixed_cutoff_date,
+    )
     rows = data['rows']
     groups = data['metric_groups']
     year_prev = data['year_prev']
@@ -1721,14 +1772,18 @@ def export_two_year_comparison_xlsx(hidden_metric_ids=None, include_personal=Fal
 
 
 
-def export_annual_completion_xlsx(hide_extra=False, include_personal=False):
+def export_annual_completion_xlsx(hide_extra=False, include_personal=False,
+                                   fixed_cutoff_date=None):
     """导出年度完成情况表 Excel（双行表头、居中、整数、硬编码值）"""
     import os
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
     from openpyxl.utils import get_column_letter
 
-    data = get_annual_completion(include_personal=include_personal)
+    data = get_annual_completion(
+        include_personal=include_personal,
+        fixed_cutoff_date=fixed_cutoff_date,
+    )
     rows = data['rows']
     metric_keys = data['metric_keys']
 
