@@ -1925,7 +1925,7 @@ def export_two_year_comparison_xlsx(hidden_metric_ids=None, include_personal=Fal
 
 
 def export_two_year_comparison_detail_xlsx(include_personal=True, fixed_cutoff_date=None):
-    """导出含配件模块级金额拆分 Excel，返回文件路径。"""
+    """导出含配件模块级金额拆分 Excel（签排发回款按列展示），返回文件路径。"""
     import os
     import tempfile
     from openpyxl import Workbook
@@ -1939,19 +1939,31 @@ def export_two_year_comparison_detail_xlsx(include_personal=True, fixed_cutoff_d
     )
     breakdown_rows = data.get('breakdown') or []
 
-    wb = Workbook()
-    ws = wb.active
-    ws.title = '模块金额拆分'
+    pivoted = {}
+    for item in breakdown_rows:
+        key = (int(item['year']), item['region'], item['module'])
+        pivoted.setdefault(key, {})[item['metric']] = item
 
-    headers = [
-        '年份', '大区', '模块', '指标',
-        '基础台账(万元)', '商贸/配件基础汇总覆盖(万元)', '2025发货额覆盖(万元)',
-        '基础采用值(万元)', '改造追加(万元)', '配件追加(万元)', '商贸追加(万元)',
-        '安装追加(万元)', '海外差额(万元)', '明细合计(万元)', '页面国内额(万元)',
-        '页面合计(万元)', '差异(万元)', '计入国际总计(万元)',
-        '不计入国际总计追加(万元)',
-    ]
-    ws.append(headers)
+    metric_names = ('签订', '排产', '发货', '回款')
+    main_fields = (
+        ('base_adopted', '基础采用值'),
+        ('renovation', '改造追加'),
+        ('personal', '配件追加'),
+        ('trade_company', '商贸追加'),
+        ('install', '安装追加'),
+        ('overseas_diff', '海外差额'),
+        ('detail_total', '明细合计'),
+        ('page_domestic', '页面国内额'),
+        ('page_total', '页面合计'),
+        ('difference', '差异'),
+    )
+    check_fields = (
+        ('base_raw', '基础台账'),
+        ('trade_module_override', '商贸/配件基础汇总覆盖'),
+        ('shipment_override', '2025发货额覆盖'),
+        ('included_grand', '计入国际总计'),
+        ('excluded_extra', '不计入国际总计追加'),
+    )
 
     header_font = Font(name='微软雅黑', bold=True, size=10)
     header_fill = PatternFill('solid', fgColor='EEF2F7')
@@ -1964,80 +1976,116 @@ def export_two_year_comparison_detail_xlsx(include_personal=True, fixed_cutoff_d
     )
     diff_fill = PatternFill('solid', fgColor='FCE4D6')
 
-    col_widths = [8, 10, 24, 8, 14, 22, 18, 14, 12, 12, 12, 12, 12, 14, 14, 14, 10, 16, 20]
-    for index, width in enumerate(col_widths, start=1):
-        ws.column_dimensions[get_column_letter(index)].width = width
+    def _write_grouped_sheet(sheet, fields, field_widths, highlight_field=None):
+        total_cols = 3 + len(metric_names) * len(fields)
 
-    for cell in ws[1]:
-        cell.font = header_font
-        cell.fill = header_fill
-        cell.alignment = center_align
-        cell.border = thin_border
-    ws.row_dimensions[1].height = 30
+        sheet.cell(row=1, column=1, value='基础信息')
+        sheet.merge_cells(start_row=1, start_column=1, end_row=1, end_column=3)
+        for col_index, label in enumerate(('年份', '大区', '模块'), start=1):
+            sheet.cell(row=2, column=col_index, value=label)
 
-    for row_data in breakdown_rows:
-        values = [
-            row_data['year'], row_data['region'], row_data['module'],
-            row_data['metric'],
-            round(row_data['base_raw'], 2),
-            round(row_data['trade_module_override'], 2),
-            round(row_data['shipment_override'], 2),
-            round(row_data['base_adopted'], 2),
-            round(row_data['renovation'], 2),
-            round(row_data['personal'], 2),
-            round(row_data['trade_company'], 2),
-            round(row_data['install'], 2),
-            round(row_data['overseas_diff'], 2),
-            round(row_data['detail_total'], 2),
-            row_data['page_domestic'],
-            row_data['page_total'],
-            round(row_data['difference'], 2),
-            round(row_data['included_grand'], 2),
-            round(row_data['excluded_extra'], 2),
-        ]
-        ws.append(values)
-        current_row = ws.max_row
-        for col in range(1, len(headers) + 1):
-            cell = ws.cell(row=current_row, column=col)
-            cell.font = data_font
-            cell.border = thin_border
-            cell.alignment = left_align if col in (2, 3) else center_align
-            if col >= 5:
-                cell.number_format = '0.00'
-        if abs(row_data['difference']) > 0.51:
-            ws.cell(row=current_row, column=17).fill = diff_fill
+        for metric_index, metric_name in enumerate(metric_names):
+            start_col = 4 + metric_index * len(fields)
+            end_col = start_col + len(fields) - 1
+            sheet.cell(row=1, column=start_col, value=f'{metric_name}(万元)')
+            sheet.merge_cells(
+                start_row=1, start_column=start_col, end_row=1, end_column=end_col
+            )
+            for field_offset, (_, label) in enumerate(fields):
+                sheet.cell(row=2, column=start_col + field_offset, value=label)
 
-    ws.freeze_panes = 'A2'
-    ws.auto_filter.ref = f'A1:{get_column_letter(len(headers))}{ws.max_row}'
+        col_widths = [8, 12, 26] + list(field_widths) * len(metric_names)
+        for index, width in enumerate(col_widths, start=1):
+            sheet.column_dimensions[get_column_letter(index)].width = width
+
+        for row_index in (1, 2):
+            for col_index in range(1, total_cols + 1):
+                cell = sheet.cell(row=row_index, column=col_index)
+                cell.font = header_font
+                cell.fill = header_fill
+                cell.alignment = center_align
+                cell.border = thin_border
+        sheet.row_dimensions[1].height = 24
+        sheet.row_dimensions[2].height = 30
+
+        highlight_index = None
+        if highlight_field:
+            highlight_index = next(
+                (idx for idx, (field, _) in enumerate(fields) if field == highlight_field),
+                None,
+            )
+
+        for (year, region, module), metrics in sorted(pivoted.items(), key=lambda entry: entry[0]):
+            values = [year, region, module]
+            for metric_name in metric_names:
+                item = metrics.get(metric_name) or {}
+                for field, _ in fields:
+                    values.append(round(float(item.get(field) or 0), 2))
+            sheet.append(values)
+            current_row = sheet.max_row
+            for col_index in range(1, total_cols + 1):
+                cell = sheet.cell(row=current_row, column=col_index)
+                cell.font = data_font
+                cell.border = thin_border
+                cell.alignment = left_align if col_index in (2, 3) else center_align
+                if col_index >= 4:
+                    cell.number_format = '0.00'
+            if highlight_index is not None:
+                for metric_index in range(len(metric_names)):
+                    col_index = 4 + metric_index * len(fields) + highlight_index
+                    if abs(values[col_index - 1]) > 0.51:
+                        sheet.cell(row=current_row, column=col_index).fill = diff_fill
+
+        sheet.freeze_panes = 'D3'
+        sheet.auto_filter.ref = f'A2:{get_column_letter(total_cols)}{sheet.max_row}'
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = '模块金额拆分'
+    _write_grouped_sheet(
+        ws,
+        main_fields,
+        (13, 12, 12, 12, 12, 11, 13, 13, 12, 10),
+        highlight_field='difference',
+    )
+
+    check_ws = wb.create_sheet('覆盖与总计核对')
+    _write_grouped_sheet(
+        check_ws,
+        check_fields,
+        (14, 24, 18, 15, 20),
+    )
 
     note_ws = wb.create_sheet('口径说明')
-    note_ws.column_dimensions['A'].width = 120
+    note_ws.column_dimensions['A'].width = 130
     note_lines = [
-        ('含配件模块金额拆分明细', True),
+        ('含配件模块金额拆分明细（签排发回款宽表）', True),
         ('适用页面：增长看板（含配件）、两年对比（含配件）、年度完成比（含配件）。', False),
         (f'统计区间：{data["year_prev"]}-01-01 ~ {data["date_prev_end"]}；'
          f'{data["year_curr"]}-01-01 ~ {data["date_curr_end"]}。', False),
         ('', False),
-        ('字段口径：', True),
-        ('基础台账(万元)：台账合同（ledger）及报表a/b原始基础金额，元÷10000，未取整。', False),
-        ('商贸/配件基础汇总覆盖(万元)：cc_trade_module_data 中非零字段的覆盖值；覆盖不是追加。', False),
-        ('2025发货额覆盖(万元)：cc_shipment_data 的2025发货额覆盖值；覆盖不是追加。', False),
-        ('基础采用值(万元)：基础台账经上述覆盖后的值，作为后续追加的计算基数。', False),
-        ('改造追加(万元)：改造合同按国家映射追加到目标模块的签排发回款；不计入国际总计，不加台数。', False),
-        ('配件追加(万元)：报表a/b个人业绩按个人模块追加的金额；不计入国际总计；报表a/b基础行已在配件模块。', False),
-        ('商贸追加(万元)：cc_trade_company_summary 模块汇总追加值；不计入国际总计。', False),
-        ('安装追加(万元)：cc_install_module_data 模块汇总追加值；计入国际总计。', False),
-        ('海外差额(万元)：cc_overseas_diff，万元。', False),
-        ('明细合计(万元) = 基础采用值 + 改造追加 + 配件追加 + 商贸追加 + 安装追加 + 海外差额。', False),
-        ('页面国内额(万元)、页面合计(万元)：页面最终显示值，页面按模块逐项取整到万元。', False),
-        ('差异(万元) = 页面合计 - 明细合计；±0.5 以内属于页面取整差异。', False),
-        ('计入国际总计(万元) = 基础采用值 + 海外差额 + 安装追加。', False),
-        ('不计入国际总计追加(万元) = 改造追加 + 配件追加 + 商贸追加。', False),
+        ('《模块金额拆分》口径：', True),
+        ('每一行为一个年份 + 大区 + 模块；“签订、排产、发货、回款”各占一组列，金额单位均为万元。', False),
+        ('基础采用值：基础台账（ledger）及报表a/b原始基础金额，经商贸/配件基础汇总覆盖和2025发货额覆盖后采用的值。', False),
+        ('改造追加：改造合同按国家映射追加到目标模块的对应指标金额；不计入国际总计，不加台数。', False),
+        ('配件追加：报表a/b个人业绩按个人模块追加的对应指标金额；不计入国际总计；报表a/b基础行已在配件模块。', False),
+        ('商贸追加：cc_trade_company_summary 模块汇总追加的对应指标金额；不计入国际总计。', False),
+        ('安装追加：cc_install_module_data 模块汇总追加的对应指标金额；计入国际总计。', False),
+        ('海外差额：cc_overseas_diff 对应指标差额。', False),
+        ('明细合计 = 基础采用值 + 改造追加 + 配件追加 + 商贸追加 + 安装追加 + 海外差额。', False),
+        ('页面国内额、页面合计：页面最终显示值，页面按模块逐项取整到万元。', False),
+        ('差异 = 页面合计 - 明细合计；标色表示绝对差异超过 0.51 万元，正常取整误差不会标色。', False),
+        ('', False),
+        ('《覆盖与总计核对》口径：', True),
+        ('基础台账：台账合同（ledger）及报表a/b原始基础金额，元÷10000，未取整。', False),
+        ('商贸/配件基础汇总覆盖、2025发货额覆盖：对应汇总表中的非零覆盖值；覆盖不是追加。', False),
+        ('计入国际总计 = 基础采用值 + 海外差额 + 安装追加。', False),
+        ('不计入国际总计追加 = 改造追加 + 配件追加 + 商贸追加。', False),
         ('', False),
         ('排除/边界：', True),
         ('已作废合同不参与；回款排除抵佣金、手续费、新加坡分公司(关联方)、DHN/YBN合同。', False),
         ('改造原有基础值仍在改造模块，追加到目标模块属于模块级分配，国际总计不重复计入。', False),
-        ('页面金额按万元整数显示；明细列保留未取整值，便于核对。', False),
+        ('页面金额按万元整数显示；明细列保留两位小数，便于核对。', False),
     ]
     for line_index, (line_text, is_bold) in enumerate(note_lines, start=1):
         cell = note_ws.cell(row=line_index, column=1, value=line_text)
