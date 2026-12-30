@@ -50,14 +50,25 @@ const fileTypeHint = computed(() => {
 })
 
 function onSuccess(response) {
-  if (response.code === 200) {
+  const data = response?.data
+  if (response?.code === 200 && data?.status !== 'error') {
     ElMessage.success('上传成功')
-    emit('uploaded', response.data)
+    emit('uploaded', data)
+    return
   }
+  ElMessage.error(response?.msg || data?.message || '上传失败')
 }
 
 function onError(error) {
-  const msg = error?.response?.data?.msg || error?.message || '上传失败'
+  let data = error?.response?.data
+  if (!data && typeof error?.message === 'string') {
+    try {
+      data = JSON.parse(error.message)
+    } catch {
+      data = null
+    }
+  }
+  const msg = data?.msg || data?.message || data?.data?.message || error?.message || '上传失败'
   ElMessage.error(msg)
 }
 </script>

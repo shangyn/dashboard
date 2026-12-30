@@ -131,6 +131,12 @@ def upload_file(code):
         ):
             if key in parse_result:
                 data[key] = parse_result[key]
+    if record.status == 'error':
+        return jsonify(
+            code=500,
+            msg=record.message or '文件解析失败',
+            data=data,
+        ), 500
     if code == 'contract_ledger' and record.status == 'parsed':
         # 台账更新成功后，把排产完工/整梯发货日期同步到已追踪梯号。
         # 同步失败只作为提示返回，不影响上传本身成功。

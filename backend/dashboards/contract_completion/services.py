@@ -1330,8 +1330,9 @@ def get_two_year_comparison(include_personal=False, fixed_cutoff_date=None,
     from dashboards.contract_completion.models import TradeModuleData
 
     def _inject_trade_data(year, suffix):
-        """注入指定年份的商贸模块数据到聚合表
-        仅覆盖非零字段，避免配件-1/2的payment-only记录覆盖合同级签单/排产/发货数据
+        """注入指定年份的商贸模块数据到聚合表。
+        商贸模块保持原覆盖逻辑；配件模块的签单、排产、发货仅在基础值为 0 时兜底，
+        回款字段仍按原逻辑覆盖。
         """
         for td in TradeModuleData.query.filter_by(data_year=year).all():
             tmod = md.resolve_active_module_name(td.module_name or '') or (td.module_name or '')
@@ -1341,18 +1342,19 @@ def get_two_year_comparison(include_personal=False, fixed_cutoff_date=None,
             if not tregion:
                 continue
             d = _ensure(tregion, tmod)
-            if td.sign_amount:
-                d[f'sign_amount_{suffix}'] = td.sign_amount
-                _bd_set(tregion, tmod, suffix, 'sign_amount', 'trade_module_override',
-                        td.sign_amount)
-            if td.schedule_amount:
-                d[f'schedule_amount_{suffix}'] = td.schedule_amount
-                _bd_set(tregion, tmod, suffix, 'schedule_amount', 'trade_module_override',
-                        td.schedule_amount)
-            if td.ship_amount:
-                d[f'ship_amount_{suffix}'] = td.ship_amount
-                _bd_set(tregion, tmod, suffix, 'ship_amount', 'trade_module_override',
-                        td.ship_amount)
+            is_accessory = md.is_accessory_module(tmod)
+            for attr, field, metric in (
+                ('sign_amount', f'sign_amount_{suffix}', 'sign_amount'),
+                ('schedule_amount', f'schedule_amount_{suffix}', 'schedule_amount'),
+                ('ship_amount', f'ship_amount_{suffix}', 'ship_amount'),
+            ):
+                value = getattr(td, attr)
+                if not value:
+                    continue
+                if is_accessory and d.get(field):
+                    continue
+                d[field] = value
+                _bd_set(tregion, tmod, suffix, metric, 'trade_module_override', value)
             if td.payment_amount:
                 d[f'payment_{suffix}'] = td.payment_amount
                 _bd_set(tregion, tmod, suffix, 'payment', 'trade_module_override',
@@ -2066,7 +2068,7 @@ def export_two_year_comparison_detail_xlsx(include_personal=True, fixed_cutoff_d
         ('', False),
         ('《模块金额拆分》口径：', True),
         ('每一行为一个年份 + 大区 + 模块；“签订、排产、发货、回款”各占一组列，金额单位均为万元。', False),
-        ('基础采用值：基础台账（ledger）及报表a/b原始基础金额，经商贸/配件基础汇总覆盖和2025发货额覆盖后采用的值。', False),
+        ('基础采用值：基础台账（ledger）及报表a/b原始基础金额；商贸模块使用商贸汇总覆盖，配件模块仅在基础值为0时用配件汇总兜底；2025发货额按原口径覆盖。', False),
         ('改造追加：改造合同按国家映射追加到目标模块的对应指标金额；不计入国际总计，不加台数。', False),
         ('配件追加：报表a/b个人业绩按个人模块追加的对应指标金额；不计入国际总计；报表a/b基础行已在配件模块。', False),
         ('商贸追加：cc_trade_company_summary 模块汇总追加的对应指标金额；不计入国际总计。', False),
@@ -2078,7 +2080,7 @@ def export_two_year_comparison_detail_xlsx(include_personal=True, fixed_cutoff_d
         ('', False),
         ('《覆盖与总计核对》口径：', True),
         ('基础台账：台账合同（ledger）及报表a/b原始基础金额，元÷10000，未取整。', False),
-        ('商贸/配件基础汇总覆盖、2025发货额覆盖：对应汇总表中的非零覆盖值；覆盖不是追加。', False),
+        ('商贸/配件基础汇总覆盖、2025发货额覆盖：仅记录实际生效的覆盖值；覆盖不是追加。', False),
         ('计入国际总计 = 基础采用值 + 海外差额 + 安装追加。', False),
         ('不计入国际总计追加 = 改造追加 + 配件追加 + 商贸追加。', False),
         ('', False),
