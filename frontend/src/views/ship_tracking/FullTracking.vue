@@ -782,6 +782,7 @@
             <el-descriptions-item label="覆盖预计日期">{{ forecastSummary.date_update_count ?? 0 }}</el-descriptions-item>
             <el-descriptions-item label="已实发跳过">{{ forecastSummary.skipped_shipped_count ?? 0 }}</el-descriptions-item>
             <el-descriptions-item label="管理员已移除跳过">{{ forecastSummary.skipped_admin_removed_count ?? 0 }}</el-descriptions-item>
+            <el-descriptions-item label="将移除手工补充">{{ forecastSummary.manual_remove_count ?? 0 }}</el-descriptions-item>
             <el-descriptions-item label="台账未命中">{{ forecastSummary.ledger_missing_count ?? 0 }}</el-descriptions-item>
             <el-descriptions-item label="带预计日期">{{ forecastSummary.expected_date_count ?? 0 }}</el-descriptions-item>
             <el-descriptions-item label="跨模块重复">{{ forecastSummary.duplicate_submission_count ?? 0 }}</el-descriptions-item>
@@ -808,11 +809,19 @@
             title="部分梯号被跳过或存在模块归属提示，请查看下方明细。"
           />
           <el-alert
+            v-if="forecastSummary.manual_remove_count || forecastSummary.manual_remove_protected_count"
+            type="warning"
+            :closable="false"
+            show-icon
+            style="margin-top: 10px"
+            :title="`将移出 ${forecastSummary.manual_remove_count ?? 0} 条未纳入本月填报的手工补充行；${forecastSummary.manual_remove_protected_count ?? 0} 条已有实发、订舱或承诺的手工行会保留。`"
+          />
+          <el-alert
             type="info"
             :closable="false"
             show-icon
             style="margin-top: 10px"
-            title="本次只处理单月填报勾选的梯号：补齐缺失、恢复已移除的未实发梯号；勾选的跨月有效计划会迁入本月，未勾选的上月未发货由“结转上月未发货”处理。单月填报里的预计日期会覆盖已有明细日期；未填日期时保留原值。备注、实际发货、订舱和来源不会被覆盖。"
+            title="本次按同月份各模块最新已提交填报同步：补齐缺失、恢复已移除、迁入勾选的跨月计划；在有提交填报的模块内，未勾选的手工补充行会移出本月计划，已有实发、订舱或承诺的手工行保留。单月填报里的预计日期会覆盖已有明细日期；未填日期时保留原值。备注、实际发货、订舱和来源不会被覆盖。"
           />
         </template>
         <template v-else>

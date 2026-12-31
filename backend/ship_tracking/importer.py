@@ -20,8 +20,9 @@ from ship_tracking.models import (
     BookingRecord, ImportBatch, ImportIssue, PlanItem, TrackingItem,
 )
 from ship_tracking.services import (
-    _audit, _dump, _is_manual_supplement, _loads, all_modules, can_import,
-    default_month, iso, normalize_month, today, week_start,
+    _audit, _dump, _is_manual_supplement, _loads, _manual_move_blocked,
+    all_modules, can_import, default_month, iso, normalize_month, today,
+    week_start,
 )
 from dashboards.contract_completion import master_data as md
 
@@ -1042,6 +1043,8 @@ def _forecast_plan_items(month):
     stats = {
         'submission_versions': {module: sub.version for module, sub in sorted(latest.items())},
         'submission_module_count': len(latest),
+        'submitted_modules': sorted(latest),
+        'selected_ladder_keys': sorted(seen),
         'selection_count': len(selections),
         'unique_count': len(items),
         'ledger_missing_count': ledger_missing,
@@ -1121,14 +1124,46 @@ def _apply_forecast_expected_date(row, item, user, batch_id):
     return action
 
 
+def _forecast_manual_cleanup_candidates(month, selected_keys, submitted_modules):
+    """本月填报未勾选、且没有执行事实的手工补充行，生成计划时软移除。"""
+    modules = {module for module in (submitted_modules or []) if module}
+    if not modules:
+        return [], []
+    selected = set(selected_keys or [])
+    rows = TrackingItem.query.filter(
+        TrackingItem.plan_month == month,
+        TrackingItem.plan_status == 'active',
+        TrackingItem.module_name.in_(sorted(modules)),
+    ).all()
+    removable = []
+    protected = []
+    for row in rows:
+        if row.ladder_key in selected or not _is_manual_supplement(row):
+            continue
+        if _manual_move_blocked(row):
+            protected.append(row)
+        else:
+            removable.append(row)
+    return removable, protected
+
+
 def preview_plan_from_forecast(month, user):
-    """导入管理预览：从单月填报生成增量计划批次，不写追踪表。"""
+    """导入管理预览：从单月填报生成计划批次，不写追踪表。"""
     if not can_import(user):
         raise PermissionError('无导入权限')
     month = normalize_month(month)
     if not month:
         raise ValueError('请选择计划月份（YYYY-MM）')
     items, issues, stats = _forecast_plan_items(month)
+    selected_keys = stats.get('selected_ladder_keys') or [
+        item['ladder_key'] for item in items
+    ]
+    submitted_modules = stats.get('submitted_modules') or sorted({
+        item.get('module_name') for item in items if item.get('module_name')
+    })
+    manual_remove_rows, manual_protected_rows = _forecast_manual_cleanup_candidates(
+        month, selected_keys, submitted_modules
+    )
 
     current_rows = {row.ladder_key: row for row in TrackingItem.query.all()}
     added = existing = moved = restored = skipped_shipped = date_fill = date_update = 0
@@ -1186,6 +1221,8 @@ def preview_plan_from_forecast(month, user):
         'plan_month': month,
         'submission_versions': stats['submission_versions'],
         'submission_module_count': stats['submission_module_count'],
+        'submitted_modules': submitted_modules,
+        'selected_ladder_keys': selected_keys,
         'selection_count': stats['selection_count'],
         'unique_count': len(items),
         'ledger_missing_count': stats['ledger_missing_count'],
@@ -1200,6 +1237,8 @@ def preview_plan_from_forecast(month, user):
         'date_update_count': date_update,
         'skipped_shipped_count': skipped_shipped,
         'skipped_admin_removed_count': skipped_admin_removed,
+        'manual_remove_count': len(manual_remove_rows),
+        'manual_remove_protected_count': len(manual_protected_rows),
         'module_breakdown': breakdown,
         'warning_count': len(warnings),
         'error_count': len(errors),
@@ -1263,7 +1302,7 @@ def _takeover_manual_row(row, user, batch_id):
 
 
 def commit_forecast_import(batch_id, user):
-    """把单月填报批次并入追踪表：新增、恢复、转入本月，并覆盖已有预计日期。"""
+    """按单月填报同步追踪表：补齐、恢复、迁入，并移出未选中的手工补充行。"""
     if not can_import(user):
         raise PermissionError('无导入权限')
     batch = db.session.get(ImportBatch, batch_id)
@@ -1285,6 +1324,13 @@ def commit_forecast_import(batch_id, user):
     items = _loads(batch.payload_json, [])
     if not items:
         raise ValueError('批次没有可提交的数据')
+    summary = batch.summary()
+    selected_keys = summary.get('selected_ladder_keys') or [
+        item.get('ladder_key') for item in items if item.get('ladder_key')
+    ]
+    submitted_modules = summary.get('submitted_modules') or sorted({
+        item.get('module_name') for item in items if item.get('module_name')
+    })
 
     current_rows = {row.ladder_key: row for row in TrackingItem.query.all()}
     now = dt.datetime.now()
@@ -1416,6 +1462,24 @@ def commit_forecast_import(batch_id, user):
                })
         added += 1
 
+    manual_remove_rows, manual_protected_rows = _forecast_manual_cleanup_candidates(
+        batch.plan_month, selected_keys, submitted_modules
+    )
+    manual_removed = 0
+    for row in manual_remove_rows:
+        old_values = {
+            'plan_status': row.plan_status or '',
+            'plan_month': row.plan_month or '',
+            'source': row.source or '',
+        }
+        row.plan_status = 'removed'
+        row.plan_removed_at = now
+        row.plan_change_count = (row.plan_change_count or 0) + 1
+        _audit(user, 'forecast', 'remove_unselected_manual', row.ladder_key,
+               batch_id=batch.id, old_values=old_values,
+               new_values={'plan_status': 'removed', 'plan_month': row.plan_month})
+        manual_removed += 1
+
     batch.status = 'committed'
     batch.committed_by = user.id
     batch.committed_by_name = user.real_name or user.username
@@ -1429,6 +1493,8 @@ def commit_forecast_import(batch_id, user):
                'date_filled_count': date_filled,
                'date_updated_count': date_updated,
                'skipped_admin_removed': skipped_admin_removed,
+               'manual_removed_count': manual_removed,
+               'manual_remove_protected_count': len(manual_protected_rows),
            })
     db.session.commit()
     try:
@@ -1450,6 +1516,8 @@ def commit_forecast_import(batch_id, user):
         'skipped_existing': skipped_existing,
         'skipped_shipped': skipped_shipped,
         'skipped_admin_removed': skipped_admin_removed,
+        'manual_removed_count': manual_removed,
+        'manual_remove_protected_count': len(manual_protected_rows),
         'sync': sync_result,
     }
 
