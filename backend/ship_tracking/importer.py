@@ -20,8 +20,8 @@ from ship_tracking.models import (
     BookingRecord, ImportBatch, ImportIssue, PlanItem, TrackingItem,
 )
 from ship_tracking.services import (
-    _audit, _dump, _loads, all_modules, can_import, default_month, iso,
-    normalize_month, today, week_start,
+    _audit, _dump, _is_manual_supplement, _loads, all_modules, can_import,
+    default_month, iso, normalize_month, today, week_start,
 )
 from dashboards.contract_completion import master_data as md
 
@@ -1235,6 +1235,33 @@ def preview_plan_from_forecast(month, user):
     return result
 
 
+def _takeover_manual_row(row, user, batch_id):
+    """单月填报接管手工补充行，后续由填报计划管理。"""
+    current_flags = set(row.flags())
+    manual_origin = (
+        row.source_kind == 'manual'
+        or 'manual_added' in current_flags
+        or '手工新增' in (row.source or '')
+    )
+    if not manual_origin:
+        return False
+    old_values = {
+        'source': row.source or '',
+        'source_kind': row.source_kind or '',
+        'data_flags': sorted(current_flags),
+    }
+    flags = {flag for flag in current_flags if flag != 'manual_added'}
+    flags.add('from_monthly_forecast')
+    row.set_flags(flags)
+    row.source = '单月填报'
+    row.source_kind = 'plan'
+    _audit(user, 'forecast', 'takeover_manual', row.ladder_key,
+           batch_id=batch_id, old_values=old_values,
+           new_values={'source': row.source, 'source_kind': row.source_kind,
+                       'data_flags': row.flags()})
+    return True
+
+
 def commit_forecast_import(batch_id, user):
     """把单月填报批次并入追踪表：新增、恢复、转入本月，并覆盖已有预计日期。"""
     if not can_import(user):
@@ -1273,6 +1300,7 @@ def commit_forecast_import(batch_id, user):
                 continue
             if row.plan_status == 'active':
                 if row.plan_month == batch.plan_month:
+                    _takeover_manual_row(row, user, batch.id)
                     action = _apply_forecast_expected_date(row, item, user, batch.id)
                     if action == 'fill':
                         date_filled += 1
@@ -1293,6 +1321,7 @@ def commit_forecast_import(batch_id, user):
                 row.plan_version = batch.version
                 row.plan_removed_at = None
                 row.plan_change_count = (row.plan_change_count or 0) + 1
+                _takeover_manual_row(row, user, batch.id)
                 _audit(user, 'forecast', 'move_month', key, batch_id=batch.id,
                        old_values=old_values,
                        new_values={
@@ -1328,6 +1357,7 @@ def commit_forecast_import(batch_id, user):
             row.plan_month = batch.plan_month
             row.plan_batch_id = batch.id
             row.plan_version = batch.version
+            _takeover_manual_row(row, user, batch.id)
             if old_plan_month != batch.plan_month:
                 row.plan_change_count = (row.plan_change_count or 0) + 1
             _audit(user, 'forecast', 'restore', key, batch_id=batch.id,
@@ -1444,11 +1474,13 @@ def preview_carryover(source_month, target_month, user):
     shipped_rows = [row for row in active_rows if row.actual_ship_date]
     removed_rows = [row for row in source_rows if row.plan_status != 'active']
     admin_removed_rows = [row for row in source_rows if getattr(row, 'admin_removed', False)]
-    carry_rows = [
+    eligible_rows = [
         row for row in active_rows
         if not getattr(row, 'admin_removed', False)
         and not row.actual_ship_date and row.source_kind != 'actual_only'
     ]
+    manual_skipped = sum(1 for row in eligible_rows if _is_manual_supplement(row))
+    carry_rows = [row for row in eligible_rows if not _is_manual_supplement(row)]
     target_keys = {
         row.ladder_key for row in TrackingItem.query.filter(
             TrackingItem.plan_month == target
@@ -1477,6 +1509,7 @@ def preview_carryover(source_month, target_month, user):
         'shipped_count': len(shipped_rows),
         'removed_count': len(removed_rows),
         'admin_removed_count': len(admin_removed_rows),
+        'manual_skipped_count': manual_skipped,
         'target_existing_count': len(target_existing),
     }
     version = (db.session.query(func.max(ImportBatch.version)).filter(
@@ -1532,7 +1565,7 @@ def commit_carryover(batch_id, user):
         for row in TrackingItem.query.filter(TrackingItem.ladder_key.in_(chunk)).all():
             current_rows[row.ladder_key] = row
     carried = skipped_shipped = skipped_removed = skipped_missing = skipped_existing = 0
-    skipped_admin_removed = 0
+    skipped_admin_removed = skipped_manual = 0
     for item in items:
         key = item.get('ladder_key') or ''
         if not key:
@@ -1549,6 +1582,9 @@ def commit_carryover(batch_id, user):
             continue
         if getattr(row, 'admin_removed', False):
             skipped_admin_removed += 1
+            continue
+        if _is_manual_supplement(row):
+            skipped_manual += 1
             continue
         if row.actual_ship_date or row.source_kind == 'actual_only':
             skipped_shipped += 1
@@ -1581,7 +1617,8 @@ def commit_carryover(batch_id, user):
                        'carried_count': carried, 'skipped_shipped': skipped_shipped,
                        'skipped_removed': skipped_removed, 'skipped_missing': skipped_missing,
                        'skipped_existing': skipped_existing,
-                       'skipped_admin_removed': skipped_admin_removed})
+                       'skipped_admin_removed': skipped_admin_removed,
+                       'skipped_manual': skipped_manual})
     db.session.commit()
     return {
         'batch_id': batch.id,
@@ -1593,6 +1630,7 @@ def commit_carryover(batch_id, user):
         'skipped_missing': skipped_missing,
         'skipped_existing': skipped_existing,
         'skipped_admin_removed': skipped_admin_removed,
+        'skipped_manual': skipped_manual,
     }
 
 

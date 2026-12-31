@@ -74,6 +74,39 @@ class ManualAddConflict(ValueError):
         self.data = data or {}
 
 
+def _is_manual_supplement(item):
+    """是否仍由业务手工维护的当月补充行。
+
+    来源标记只用于展示；一旦单月填报恢复或接管该行，就以填报为准，
+    不再算手工补充。
+    """
+    if item is None:
+        return False
+    flags = set(item.flags())
+    if 'from_monthly_forecast' in flags or 'restored_from_forecast' in flags:
+        return False
+    return bool(
+        item.source_kind == 'manual'
+        or 'manual_added' in flags
+        or '手工新增' in (item.source or '')
+    )
+
+
+def _manual_move_blocked(item):
+    """跨月重新手工添加前，已有执行动作的行不能静默迁移。"""
+    booked = (
+        (item.booking_status or '') == '已订舱'
+        or (item.booking_record_count or 0) > 0
+    )
+    return bool(
+        item.actual_ship_date
+        or item.source_kind == 'actual_only'
+        or booked
+        or item.commit_status == 'committed'
+        or getattr(item, 'admin_removed', False)
+    )
+
+
 def today():
     return dt.date.today()
 
@@ -584,11 +617,44 @@ def add_weekly_ladder(user, payload):
         raise ValueError('模块与台账归属不一致（台账归属：%s）' % owner)
 
     key = canonical_ladder(contract.ladder_no) or key
+    target_month = fill_window()['month']
     row = TrackingItem.query.filter_by(ladder_key=key).first()
     if row is not None:
         if row.actual_ship_date or row.source_kind == 'actual_only':
             raise ValueError('该梯号已实发，不能重复加入')
         if row.plan_status == 'active':
+            if (row.plan_month != target_month
+                    and _is_manual_supplement(row)
+                    and not _manual_move_blocked(row)):
+                old_values = {
+                    'plan_month': row.plan_month or '',
+                    'source': row.source or '',
+                    'source_kind': row.source_kind or '',
+                }
+                flags = {flag for flag in row.flags() if flag != 'carried_over'}
+                flags.add('manual_added')
+                row.set_flags(flags)
+                row.source = '手工新增'
+                row.source_kind = 'manual'
+                row.plan_month = target_month
+                row.plan_version = 0
+                row.plan_batch_id = None
+                row.plan_change_count = (row.plan_change_count or 0) + 1
+                _audit(user, 'weekly', 'manual_readd', key,
+                       old_values=old_values,
+                       new_values={'plan_month': row.plan_month,
+                                   'source': row.source,
+                                   'source_kind': row.source_kind})
+                try:
+                    db.session.commit()
+                except IntegrityError:
+                    db.session.rollback()
+                    raise ValueError('该梯号已被并发添加，请刷新')
+                return _tracking_dict(row)
+            if row.plan_month != target_month:
+                if not _is_manual_supplement(row):
+                    raise ValueError('该梯号已在其他月份计划中，请由填报计划统一调整')
+                raise ValueError('该梯号在其他月份已有实发、订舱或承诺，请先处理原计划')
             raise ValueError('该梯号已在发货明细中')
         if not payload.get('reactivate'):
             raise ManualAddConflict(
@@ -605,9 +671,12 @@ def add_weekly_ladder(user, payload):
             flag for flag in row.flags()
             if not str(flag).startswith('plan_removed_')
             and not str(flag).startswith('admin_removed')
+            and flag != 'carried_over'
         }
         flags.add('manual_added')
         row.set_flags(flags)
+        row.source = '手工新增'
+        row.source_kind = 'manual'
         row.plan_status = 'active'
         row.plan_removed_at = None
         row.admin_removed = False
@@ -616,14 +685,17 @@ def add_weekly_ladder(user, payload):
         row.admin_removed_by_name = ''
         row.admin_remove_reason = ''
         row.admin_removed_prev_plan_status = ''
-        row.plan_month = default_month()
+        row.plan_month = target_month
+        row.plan_version = 0
+        row.plan_batch_id = None
         row.payment_ratio = contract.payment_ratio
         row.module_name = owner
         row.business_region = region
         _audit(user, 'weekly', 'manual_add', key,
                old_values={'plan_status': 'removed', 'admin_removed': old_admin_removed},
                new_values={'plan_status': 'active', 'module_name': owner,
-                           'source': '手工新增', 'admin_removed': False})
+                           'source': '手工新增', 'plan_month': target_month,
+                           'admin_removed': False})
         try:
             db.session.commit()
         except IntegrityError:
@@ -633,7 +705,7 @@ def add_weekly_ladder(user, payload):
 
     row = TrackingItem(
         ladder_key=key,
-        plan_month=default_month(),
+        plan_month=target_month,
         plan_version=0,
         plan_batch_id=None,
         plan_status='active',
