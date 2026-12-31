@@ -37,7 +37,11 @@ from generate_report import (
 # ============================================================
 # 配置
 # ============================================================
-BUDGET_JSON = "预算预测_2026-07.json"
+def _budget_json_name(target_month):
+    return f"预算预测_{target_month}.json"
+
+
+BUDGET_JSON = _budget_json_name(datetime.date.today().strftime("%Y-%m"))
 BUDGET_KW = ["预算", "国际市场"]
 
 # 动态主数据（大区、模块、商贸/配件/改造分类）
@@ -110,19 +114,27 @@ def fill_template_dynamic(template_path, forecast, stats, region_modules,
     wb = openpyxl.load_workbook(template_path)
     ws = wb.active
 
+    year_num = int(target_month.split("-")[0])
     month_num = int(target_month.split("-")[1])
 
-    # ---- 1. 标题月份替换 + 日期更新 ----
+    # ---- 1. 标题年份/月份替换 + 日期更新 ----
     title_text = str(ws.cell(row=1, column=1).value or "")
+    ym = re.search(r"(\d{4})年", title_text)
+    template_year = int(ym.group(1)) if ym else year_num
     tm = re.search(r"(\d+)月", title_text)
     template_month = int(tm.group(1)) if tm else month_num
 
-    if template_month != month_num:
+    if template_year != year_num or template_month != month_num:
         for rn in [1, 3, 4]:
             for c in range(1, 21):
                 cell = ws.cell(row=rn, column=c)
                 if cell.value and isinstance(cell.value, str):
-                    cell.value = cell.value.replace(f"{template_month}月", f"{month_num}月")
+                    text = cell.value
+                    if template_year != year_num:
+                        text = text.replace(f"{template_year}年", f"{year_num}年")
+                    if template_month != month_num:
+                        text = text.replace(f"{template_month}月", f"{month_num}月")
+                    cell.value = text
 
     ws.cell(row=2, column=1).value = f"报表日期：{datetime.date.today()}"
 
@@ -477,7 +489,7 @@ def generate_june_report(target_month, work_dir, source_dir):
 
     返回: (report_path, unmatched_set)
     """
-    json_path = os.path.join(work_dir, BUDGET_JSON)
+    json_path = os.path.join(work_dir, _budget_json_name(target_month))
 
     # 检查JSON
     if not os.path.exists(json_path):
@@ -546,14 +558,16 @@ def main():
 
     work_dir = args.dir
     source_dir = os.path.join(work_dir, args.source)
-    json_path = os.path.join(work_dir, BUDGET_JSON)
+    target_month = args.month or datetime.date.today().strftime("%Y-%m")
+    budget_json_name = _budget_json_name(target_month)
+    json_path = os.path.join(work_dir, budget_json_name)
 
     # ================================================================
     # --extract 模式：一次性抽取预算数据 → JSON
     # ================================================================
     if args.extract:
         print(f"{'=' * 60}")
-        print(f"  预算表预测数据抽取 → {BUDGET_JSON}")
+        print(f"  预算表预测数据抽取 → {budget_json_name}")
         print(f"{'=' * 60}\n")
 
         budget_path = find_budget_file(source_dir)
@@ -572,12 +586,6 @@ def main():
     # ================================================================
     # 正常报表生成模式
     # ================================================================
-    if args.month:
-        target_month = args.month
-    else:
-        today = datetime.date.today()
-        target_month = f"{today.year}-{today.month:02d}"
-
     print(f"{'=' * 60}")
     print(f"  6月台账统计报表生成")
     print(f"  月份: {target_month}")

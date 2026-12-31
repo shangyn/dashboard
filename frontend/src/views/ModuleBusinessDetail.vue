@@ -138,13 +138,14 @@ import {
   getOverview,
 } from '../api/moduleBusinessDetail'
 
+const currentYear = new Date().getFullYear()
 const context = reactive({
   modules: [],
   years: [],
   scoped: true,
-  year: 2026,
+  year: currentYear,
 })
-const filters = reactive({ year: 2026, module: '', keyword: '' })
+const filters = reactive({ year: currentYear, module: '', keyword: '' })
 const activeTab = ref('overview')
 const overview = ref(null)
 const loading = reactive({ overview: false, ladders: false, export: false })

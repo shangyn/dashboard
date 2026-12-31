@@ -938,6 +938,11 @@ def parse_trade_data_2025(file_path: str) -> dict:
     return _parse_trade_data_impl(file_path, 2025)
 
 
+def parse_trade_data_2027(file_path: str) -> dict:
+    """解析商贸数据.xlsx → 2027年"""
+    return _parse_trade_data_impl(file_path, 2027)
+
+
 def parse_trade_company_summary(file_path: str) -> dict:
     """解析「商贸公司合同统计」的「模块汇总」sheet → cc_trade_company_summary。
 
@@ -1078,12 +1083,15 @@ def parse_trade_company_summary(file_path: str) -> dict:
 
 # ── Handler 7b: 安装台账模块汇总 ─────────────────────────
 
-_INSTALL_METRICS = (
-    (2026, 'sign', '签订'),
-    (2026, 'schedule', '排产'),
-    (2026, 'ship', '发货'),
-    (2025, 'payment', '回款'),
-    (2026, 'payment', '回款'),
+_INSTALL_METRICS = tuple(
+    (year, key, label)
+    for year in (2026, 2027)
+    for key, label in (
+        ('sign', '签订'),
+        ('schedule', '排产'),
+        ('ship', '发货'),
+        ('payment', '回款'),
+    )
 )
 _INSTALL_METRIC_KEYS = {
     '签订': ('sign',),
@@ -1095,7 +1103,7 @@ _INSTALL_METRIC_LABELS = ('签订', '排产', '发货', '回款')
 
 
 def _parse_install_module_rows(file_path: str):
-    """解析安装台账「模块汇总」：2026年签订/排产/发货、2025/2026年回款（万元转元）。"""
+    """解析安装台账「模块汇总」：按表头识别 2026/2027 年签排发回款（万元转元）。"""
     wb = openpyxl.load_workbook(file_path, data_only=True)
     wb_formula = None
     try:
@@ -1202,7 +1210,7 @@ def _parse_install_module_rows(file_path: str):
 
 
 def parse_install_ledger(file_path: str) -> dict:
-    """解析安装台账.xlsx「模块汇总」→ cc_install_module_data（2026年签排发、2025/2026年回款）。"""
+    """解析安装台账.xlsx「模块汇总」→ cc_install_module_data（2026/2027年口径）。"""
     from dashboards.contract_completion.models import InstallModuleData
     from sqlalchemy import delete as sa_delete
 
@@ -1316,22 +1324,19 @@ def parse_shipment_data_2025(file_path: str) -> dict:
 # ── Handler 8: 配件回款 ─────────────────────────────────
 
 def parse_accessories_payment(file_path: str) -> dict:
-    """解析配件回款.xls → 筛选回款日期>=2026-01-01的活跃配件模块回款。
+    """解析配件回款.xls → 按回款日期分析 2026、2027 年活跃配件模块回款。
 
     按模块汇总G列(回款额人民币,元)，写入 TradeModuleData（仅payment字段）。
     """
     from dashboards.contract_completion.models import TradeModuleData
-    from datetime import date
 
     try:
         wb = xlrd.open_workbook(file_path)
         ws = wb.sheet_by_index(0)
 
-        # 2026-01-01 Excel serial number
-        cutoff_serial = 46023
-
         accessory_modules = md.get_accessory_modules()
-        totals = {name: 0.0 for name in accessory_modules}
+        years = (2026, 2027)
+        totals = {year: {name: 0.0 for name in accessory_modules} for year in years}
 
         for r in range(3, ws.nrows):  # 跳过标题行
             raw_module = _safe_str(ws.cell_value(r, 8))  # I列：模块
@@ -1339,17 +1344,17 @@ def parse_accessories_payment(file_path: str) -> dict:
             if not module:
                 continue
 
-            pay_serial = ws.cell_value(r, 7)  # H列：回款日期
-            if not pay_serial or pay_serial < cutoff_serial:
+            pay_date = _safe_date_xlrd(wb, ws.cell_value(r, 7))  # H列：回款日期
+            if not pay_date or pay_date.year not in years:
                 continue
 
-            amount = ws.cell_value(r, 6)  # G列：回款额(人民币) 元
+            amount = _safe_float(ws.cell_value(r, 6))  # G列：回款额(人民币) 元
             if amount:
-                totals[module] += amount
+                totals[pay_date.year][module] += amount
 
         wb.release_resources()
 
-        # 仅删除当前活跃配件模块的2026年记录（不影响商贸模块）
+        # 仅删除当前活跃配件模块的 2026/2027 年记录（不影响商贸模块）
         from sqlalchemy import delete as sa_delete
         accessory_set = set(accessory_modules)
         legacy_names = set()
@@ -1359,35 +1364,40 @@ def parse_accessories_payment(file_path: str) -> dict:
         delete_names = accessory_set | legacy_names
         db.session.execute(
             sa_delete(TradeModuleData).where(
-                TradeModuleData.data_year == 2026,
+                TradeModuleData.data_year.in_(years),
                 TradeModuleData.module_name.in_(delete_names)
             )
         )
         # 不 commit — 与后续插入在同一事务中
 
         total = 0
-        for module_name, amount_yuan in totals.items():
-            if amount_yuan > 0:
-                td = TradeModuleData(
-                    data_year=2026,
-                    module_name=module_name,
-                    sign_amount=0,
-                    schedule_amount=0,
-                    ship_amount=0,
-                    payment_amount=amount_yuan,  # 单位：元
-                )
-                db.session.add(td)
-                total += 1
+        for year in years:
+            for module_name, amount_yuan in totals[year].items():
+                if amount_yuan > 0:
+                    td = TradeModuleData(
+                        data_year=year,
+                        module_name=module_name,
+                        sign_amount=0,
+                        schedule_amount=0,
+                        ship_amount=0,
+                        payment_amount=amount_yuan,  # 单位：元
+                    )
+                    db.session.add(td)
+                    total += 1
 
         db.session.commit()
 
-        detail = '，'.join(
-            f"{name}={round(amount / 10000)}万元"
-            for name, amount in totals.items() if amount > 0
-        )
-        msg = f"配件回款导入 {total} 条（2026年）"
-        if detail:
-            msg += f"：{detail}"
+        detail_parts = []
+        for year in years:
+            year_detail = '，'.join(
+                f"{name}={round(amount / 10000)}万元"
+                for name, amount in totals[year].items() if amount > 0
+            )
+            if year_detail:
+                detail_parts.append(f"{year}年：{year_detail}")
+        msg = f"配件回款导入 {total} 条（2026/2027年）"
+        if detail_parts:
+            msg += '；' + '；'.join(detail_parts)
         return {"success": True, "message": msg, "rows": total}
 
     except Exception as e:

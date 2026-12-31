@@ -291,7 +291,7 @@ def apply_rebuild(db_path, year, rows, regions):
 def main():
     parser = argparse.ArgumentParser(description='重建 cc_annual_target 标准年度指标')
     parser.add_argument('--db', default='', help='SQLite 文件路径或 sqlite:/// URL')
-    parser.add_argument('--year', type=int, default=2026, help='目标年份，默认 2026')
+    parser.add_argument('--year', type=int, default=datetime.date.today().year, help='目标年份，默认当前年份')
     parser.add_argument('--apply', action='store_true', help='确认写库，默认只预览')
     args = parser.parse_args()
 

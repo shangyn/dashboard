@@ -71,8 +71,8 @@ import { ref, computed } from 'vue'
 const props = defineProps({
   rows: { type: Array, default: () => [] },
   metricGroups: { type: Array, default: () => [] },
-  yearPrev: { type: Number, default: 2025 },
-  yearCurr: { type: Number, default: 2026 },
+  yearPrev: { type: Number, default: () => new Date().getFullYear() - 1 },
+  yearCurr: { type: Number, default: () => new Date().getFullYear() },
   loading: { type: Boolean, default: false },
 })
 

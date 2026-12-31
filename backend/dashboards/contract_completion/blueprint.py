@@ -1,6 +1,8 @@
 """
 合同完成情况表 — API Blueprint
 """
+from datetime import date, datetime
+
 from flask import Blueprint, current_app, request, jsonify, send_file
 from flask_jwt_extended import jwt_required
 from dashboards.contract_completion.services import (
@@ -16,6 +18,7 @@ from dashboards.contract_completion.services import (
     get_annual_completion,
     export_annual_completion_xlsx,
 )
+from dashboards.contract_completion.year_utils import current_data_year
 
 cc_bp = Blueprint('contract_completion', __name__)
 
@@ -24,11 +27,25 @@ def _fixed_cutoff_date():
     return current_app.config.get('CONTRACT_COMPLETION_FIXED_CUTOFF') or None
 
 
+def _year_from_cutoff(value):
+    if isinstance(value, datetime):
+        return value.year
+    if isinstance(value, date):
+        return value.year
+    text = str(value or '').strip()
+    if text:
+        try:
+            return date.fromisoformat(text[:10]).year
+        except ValueError:
+            pass
+    return current_data_year()
+
+
 @cc_bp.route('/api/contract-completion/region-summary', methods=['GET'])
 @jwt_required()
 def api_region_summary():
     """Sheet 1: 大区汇总"""
-    year = request.args.get('year', 2026, type=int)
+    year = request.args.get('year', None, type=int) or current_data_year()
     region = request.args.get('region', None)
     try:
         data = get_region_summary(year=year, region_filter=region)
@@ -41,7 +58,7 @@ def api_region_summary():
 @jwt_required()
 def api_module_detail():
     """Sheet 2: 模块明细"""
-    year = request.args.get('year', 2026, type=int)
+    year = request.args.get('year', None, type=int) or current_data_year()
     region = request.args.get('region', None)
     try:
         data = get_module_detail(year=year, region_filter=region)
@@ -54,7 +71,7 @@ def api_module_detail():
 @jwt_required()
 def api_salesperson():
     """Sheet 3: 业务员表"""
-    year = request.args.get('year', 2026, type=int)
+    year = request.args.get('year', None, type=int) or current_data_year()
     region = request.args.get('region', None)
     try:
         data = get_salesperson_comparison(year=year, region_filter=region)
@@ -149,7 +166,7 @@ def api_export_two_year_detail():
 @cc_bp.route('/api/contract-completion/annual-completion', methods=['GET'])
 @jwt_required()
 def api_annual_completion():
-    """2026年合同完成情况表；?include_personal=1 额外计入报表a个人业绩"""
+    """年度合同完成情况表；?include_personal=1 额外计入报表a个人业绩"""
     try:
         include_personal = request.args.get('include_personal', '0') == '1'
         data = get_annual_completion(
@@ -168,13 +185,15 @@ def api_export_annual_completion():
     try:
         hide_extra = request.args.get('hide_extra') == '1'
         include_personal = request.args.get('include_personal', '0') == '1'
+        fixed_cutoff = _fixed_cutoff_date()
         filepath = export_annual_completion_xlsx(
             hide_extra=hide_extra,
             include_personal=include_personal,
-            fixed_cutoff_date=_fixed_cutoff_date(),
+            fixed_cutoff_date=fixed_cutoff,
         )
+        year = _year_from_cutoff(fixed_cutoff)
         return send_file(filepath, as_attachment=True,
-                         download_name='2026年合同完成情况表.xlsx',
+                         download_name=f'{year}年合同完成情况表.xlsx',
                          mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     except Exception as e:
         return jsonify(code=500, msg=str(e), data=None), 500

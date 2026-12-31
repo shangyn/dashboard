@@ -33,6 +33,7 @@ from dashboards.contract_completion.models import (
     TradeModuleData,
 )
 from dashboards.contract_completion.mapping_files import load_person_module_map_from_workbook
+from dashboards.contract_completion.year_utils import current_data_year
 
 
 _MODULE_SHEETS = ('模块-模主-助理', '任命令模块-模主', '模主+助理对应模块')
@@ -343,36 +344,31 @@ def _parse_change_notes(note_texts):
     return {'deleted': deleted, 'renames': renames, 'added': added}
 
 
-def _find_2026_module_col(header):
-    """定位 2026 模块列；优先八大区版，再兼容两大区/12.16 版。"""
-    for exact in ('2026年八大区模块', '2026年对应模块'):
-        for index, value in enumerate(header):
-            if value == exact:
-                return index
+def _find_year_module_col(header):
+    """定位年度模块列；支持 2026/2027 等年度表头，优先八大区版。"""
+    preferred = []
     candidates = []
+    fallback = []
     for index, value in enumerate(header):
-        if not value or '2026' not in value or '模块' not in value or '上半年' in value:
+        if not value or '模块' not in value or '上半年' in value:
             continue
-        candidates.append((index, value))
-    for index, value in candidates:
+        if not re.search(r'(?<!\d)20\d{2}(?!\d)', value):
+            continue
         if '八大区' in value or '对应' in value:
-            return index
-    for index, value in candidates:
+            preferred.append(index)
         if '两大区' not in value and '九大区' not in value:
-            return index
-    return candidates[0][0] if candidates else None
+            candidates.append(index)
+        fallback.append(index)
+    return (preferred or candidates or fallback or [None])[0]
 
 
-def _find_2026_region_col(header):
-    """定位 2026 大区列；必须排除含「模块」的表头，避免误取 D 列。"""
-    for exact in ('2026八大区', '2026对应大区', '2026九大区'):
-        for index, value in enumerate(header):
-            if value == exact:
-                return index
+def _find_year_region_col(header):
+    """定位年度大区列；必须排除含「模块」的表头，避免误取 D 列。"""
     for index, value in enumerate(header):
-        if not value or '2026' not in value or '大区' not in value or '模块' in value:
+        if not value or '大区' not in value or '模块' in value:
             continue
-        return index
+        if re.search(r'(?<!\d)20\d{2}(?!\d)', value):
+            return index
     return None
 
 
@@ -386,8 +382,8 @@ def _parse_sheet3(ws, active_names):
         header = [_text(cell) for cell in next(ws.iter_rows(min_row=1, max_row=1, values_only=True))]
 
     country_col = _column_index(header, exact=('国家',), contains=('国家',))
-    module_col = _find_2026_module_col(header)
-    region_col = _find_2026_region_col(header)
+    module_col = _find_year_module_col(header)
+    region_col = _find_year_region_col(header)
     business_col = _column_index(header, exact=('业务', '业务员'), contains=('业务',))
 
     if country_col is None:
@@ -1620,7 +1616,8 @@ def _migrate_user_scope(migration_map, active_region_map, known_people, stats):
 def _migrate_annual_targets(module_renames, active_region_map, active_names, stats):
     result = {'years': [], 'module_rows': 0, 'region_rows': 0, 'zero_filled': 0}
     rows = AnnualTarget.query.order_by(AnnualTarget.id).all()
-    years = sorted({row.target_year or 2026 for row in rows}) if rows else [datetime.now().year]
+    fallback_year = current_data_year()
+    years = sorted({row.target_year or fallback_year for row in rows}) if rows else [fallback_year]
     result['years'] = years
     active_set = set(active_names)
 
@@ -1628,7 +1625,7 @@ def _migrate_annual_targets(module_renames, active_region_map, active_names, sta
     priorities = {}
     if rows:
         for row in rows:
-            year = row.target_year or 2026
+            year = row.target_year or fallback_year
             metric = 'payment_amount' if row.metric_key == 'payment' else _text(row.metric_key)
             if not metric:
                 continue
@@ -1741,7 +1738,7 @@ def _write_report(path, source_path, parsed, old_source, note_changes,
     if parsed['invalid']:
         lines.append('')
         lines.append('[无效映射，已跳过]')
-        lines.append('%-28s %-20s %-12s %-18s %s' % ('国家', 'D(2026模块)', 'E(2026大区)', '原因', '行号'))
+        lines.append('%-28s %-20s %-12s %-18s %s' % ('国家', 'D(模块)', 'E(大区)', '原因', '行号'))
         for country, raw_module, raw_region, reason, row_index in parsed['invalid']:
             lines.append('%-28s %-20s %-12s %-18s %s' % (country, raw_module, raw_region, reason, row_index))
     no_country_modules = parsed.get('no_country_modules', [])

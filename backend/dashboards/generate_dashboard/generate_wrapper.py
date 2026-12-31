@@ -102,7 +102,7 @@ def main():
         json.dump(new_manifest, f, ensure_ascii=False)
 
     today_str = datetime.date.today().strftime('%m-%d')
-    target_month = '2026-07'
+    target_month = datetime.date.today().strftime('%Y-%m')
 
     # Step 1: 生成报表 Excel
     print(f'\n[Step 1] 生成报表... (月份: {target_month})')

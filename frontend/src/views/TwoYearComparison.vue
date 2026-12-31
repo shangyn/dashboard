@@ -127,8 +127,9 @@ const completionRef = ref(null)
 const title = ref('')
 const datePrev = ref('')
 const dateCurr = ref('')
-const yearPrev = ref(2025)
-const yearCurr = ref(2026)
+const currentYear = new Date().getFullYear()
+const yearPrev = ref(currentYear - 1)
+const yearCurr = ref(currentYear)
 const metricGroups = ref([])
 const allRows = ref([])
 const allRowsP = ref([])
@@ -162,6 +163,7 @@ const completionLoading = ref(false)
 const completionAllRows = ref([])
 const completionAllRowsP = ref([])
 const completionTitle = ref('')
+const completionYear = ref(currentYear)
 
 const completionFilteredRows = computed(() => _filter(completionAllRows.value))
 const completionFilteredRowsP = computed(() => _filter(completionAllRowsP.value))
@@ -172,6 +174,7 @@ async function loadCompletion(personal) {
     const res = await getAnnualCompletion(personal)
     const d = res.data
     completionTitle.value = d.title
+    completionYear.value = d.year || currentYear
     if (personal) {
       completionAllRowsP.value = d.rows || []
     } else {
@@ -288,7 +291,7 @@ function exportExcel() {
 
   if (params.length) url += '?' + params.join('&')
 
-  const filename = isCompletion.value ? '2026年合同完成情况表.xlsx' : '两年对比表.xlsx'
+  const filename = isCompletion.value ? `${completionYear.value}年合同完成情况表.xlsx` : '两年对比表.xlsx'
   downloadFile(url, filename)
 }
 

@@ -15,6 +15,7 @@ from dashboards.contract_completion.models import (
     ModuleMaster, ModuleAlias,
 )
 from dashboards.contract_completion import master_data as md
+from dashboards.contract_completion.year_utils import current_data_year
 
 # ── 缓存 ──────────────────────────────────────────────────
 
@@ -45,9 +46,10 @@ def _normalize_fixed_cutoff(value):
 def _resolve_two_year_dates(fixed_cutoff_date=None):
     """解析两年对比的起止日期；固定模式与默认动态模式共用同一套区间算法。"""
     fixed_cutoff = _normalize_fixed_cutoff(fixed_cutoff_date)
-    cutoff = fixed_cutoff or (date.today() - timedelta(days=1))
-    year_curr = cutoff.year
-    year_prev = cutoff.year - 1
+    today = date.today()
+    year_curr = fixed_cutoff.year if fixed_cutoff else current_data_year()
+    cutoff = fixed_cutoff or max(today - timedelta(days=1), date(year_curr, 1, 1))
+    year_prev = year_curr - 1
     return {
         'cutoff': cutoff,
         'year_curr': year_curr,
@@ -622,8 +624,9 @@ def _write_unmatched_file(unmatched_list):
 
 # ── 公开API ───────────────────────────────────────────────
 
-def get_region_summary(year=2026, region_filter=None):
+def get_region_summary(year=None, region_filter=None):
     """大区汇总 (Sheet 1)"""
+    year = year or current_data_year()
     mapping = _load_mapping()
     targets = _load_targets(year, region_only=True)
     unmatched = []
@@ -643,8 +646,9 @@ def get_region_summary(year=2026, region_filter=None):
     }
 
 
-def get_module_detail(year=2026, region_filter=None):
+def get_module_detail(year=None, region_filter=None):
     """模块明细 (Sheet 2)"""
+    year = year or current_data_year()
     mapping = _load_mapping()
     targets = _load_targets(year, region_only=False)
     unmatched = []
@@ -660,8 +664,9 @@ def get_module_detail(year=2026, region_filter=None):
     }
 
 
-def get_salesperson_comparison(year=2026, region_filter=None):
+def get_salesperson_comparison(year=None, region_filter=None):
     """业务员表 (Sheet 3)"""
+    year = year or current_data_year()
     mapping = _load_mapping()
     unmatched = []
     _, _, sp_data = _compute_aggregations(year, mapping, unmatched)
@@ -669,6 +674,8 @@ def get_salesperson_comparison(year=2026, region_filter=None):
 
     return {
         'year': year,
+        'year_prev': year - 1,
+        'year_curr': year,
         'salespersons': salespersons,
         'unmatched_count': len(unmatched),
     }
@@ -1184,7 +1191,7 @@ def get_two_year_comparison(include_personal=False, fixed_cutoff_date=None,
         od_schedule_c = d.get('schedule_overseas_diff_curr') or 0
         od_ship_c = d.get('ship_overseas_diff_curr') or 0
         od_payment_c = d.get('overseas_payment_curr') or 0
-        # 2025年海外差值均为 None
+        # 历史缺失上年海外差值时为 None
         od_sign_p = d.get('overseas_diff_prev')
         od_schedule_p = d.get('schedule_overseas_diff_prev')
         od_ship_p = d.get('ship_overseas_diff_prev')
@@ -1300,31 +1307,32 @@ def get_two_year_comparison(include_personal=False, fixed_cutoff_date=None,
         d['overseas_payment_prev'] = _round_wan(od_p.get('payment_diff'))
         d['overseas_payment_curr'] = _round_wan(od_c.get('payment_diff'))
 
-    # ── 注入 2025 发货额/发货台数（来自 2025发货额.xlsx，按模块名匹配，不取日期） ──
-    # 必须放在行构建之前，否则 data 行用的是台账原值
+    # ── 仅保留 2025 历史发货额覆盖，保护现有 2026 vs 2025 对比结果 ──
+    # 2026 之后各年份发货均从台账及对应年度汇总获取，不再使用 2025 独立上传口径。
     from dashboards.contract_completion.models import ShipmentData
-    _shipment_by_module = {}
-    for (_sk_r, _sk_m), _sk_d in agg.items():
-        _shipment_by_module.setdefault(_sk_m, (_sk_r, _sk_d))  # 重复模块取第一个
     renovation_module = md.get_renovation_module()
-    for _sd in ShipmentData.query.filter_by(data_year=2025).all():
-        raw_module = _sd.module_name or ''
-        if raw_module == '印度':
-            raw_module = '印度公建'
-        resolved_module = md.resolve_active_module_name(raw_module) or raw_module
-        if not _is_active_summary_module(resolved_module):
-            continue
-        _shipment_entry = _shipment_by_module.get(resolved_module)
-        if _shipment_entry is None:
-            continue  # Excel 有、但当前映射/指标里没有的模块，安全跳过
-        _sk_r, _entry = _shipment_entry
-        _entry['ship_units_prev'] = int(_sd.ship_units or 0)
-        _entry['ship_amount_prev'] = float(_sd.ship_amount or 0)  # 元；_make_row 内 _wan 会 /10000 取整
-        _bd_set(_sk_r, resolved_module, 'prev', 'ship_amount', 'shipment_override',
-                float(_sd.ship_amount or 0))
-        # 改造模块的台数需从「国际总计」发货台数中排除（与签订/排产台数口径一致）
-        if renovation_module and resolved_module == renovation_module:
-            gaizao_true_units['ship_units_prev'] += int(_sd.ship_units or 0)
+    if year_prev == 2025:
+        _shipment_by_module = {}
+        for (_sk_r, _sk_m), _sk_d in agg.items():
+            _shipment_by_module.setdefault(_sk_m, (_sk_r, _sk_d))  # 重复模块取第一个
+        for _sd in ShipmentData.query.filter_by(data_year=2025).all():
+            raw_module = _sd.module_name or ''
+            if raw_module == '印度':
+                raw_module = '印度公建'
+            resolved_module = md.resolve_active_module_name(raw_module) or raw_module
+            if not _is_active_summary_module(resolved_module):
+                continue
+            _shipment_entry = _shipment_by_module.get(resolved_module)
+            if _shipment_entry is None:
+                continue  # Excel 有、但当前映射/指标里没有的模块，安全跳过
+            _sk_r, _entry = _shipment_entry
+            _entry['ship_units_prev'] = int(_sd.ship_units or 0)
+            _entry['ship_amount_prev'] = float(_sd.ship_amount or 0)  # 元；_make_row 内 _wan 会 /10000 取整
+            _bd_set(_sk_r, resolved_module, 'prev', 'ship_amount', 'shipment_override',
+                    float(_sd.ship_amount or 0))
+            # 改造模块的台数需从「国际总计」发货台数中排除（与签订/排产台数口径一致）
+            if renovation_module and resolved_module == renovation_module:
+                gaizao_true_units['ship_units_prev'] += int(_sd.ship_units or 0)
 
     # ── 注入商贸模块汇总数据（从商贸数据.xlsx上传，两年） ──
     from dashboards.contract_completion.models import TradeModuleData
@@ -1393,7 +1401,7 @@ def get_two_year_comparison(include_personal=False, fixed_cutoff_date=None,
         'payment_prev': 0.0, 'payment_curr': 0.0,
     }
 
-    # 报表b个人业绩发货额：在 2025发货额/商贸汇总注入后追加，避免被模块级覆盖冲掉
+    # 报表b个人业绩发货额：在历史发货额/商贸汇总注入后追加，避免被模块级覆盖冲掉
     for (pregion, pmodule), amounts in personal_ship_agg.items():
         if not amounts['prev'] and not amounts['curr']:
             continue
@@ -1635,7 +1643,7 @@ _METRIC_KEYS = ['sign_units', 'sign_amount', 'schedule_units', 'schedule_amount'
 
 def get_annual_completion(include_personal=False, fixed_cutoff_date=None):
     """
-    2026年合同完成情况表
+    年度合同完成情况表
     复用两年对比的聚合结果，合并硬编码年度指标，计算完成全年比。
     金额指标使用 _total 字段（含海外差额）。
     """
@@ -1644,14 +1652,8 @@ def get_annual_completion(include_personal=False, fixed_cutoff_date=None):
         fixed_cutoff_date=fixed_cutoff_date,
     )
     rows = base['rows']
-    fixed_cutoff = _normalize_fixed_cutoff(fixed_cutoff_date)
-    if fixed_cutoff is not None:
-        data_date = fixed_cutoff
-        target_year = base['year_curr']
-    else:
-        today = date.today()
-        data_date = today - timedelta(days=1)
-        target_year = today.year
+    target_year = base['year_curr']
+    data_date = date.fromisoformat(base['date_curr_end'])
 
     def _ratio(actual, target):
         if target == 0 or target is None:
@@ -1747,7 +1749,7 @@ def get_annual_completion(include_personal=False, fixed_cutoff_date=None):
         result_rows.append(entry)
 
     return {
-        'title': '2026年海外市场经营系统合同完成情况',
+        'title': f'{target_year}年海外市场经营系统合同完成情况',
         'data_date': data_date.strftime('%Y-%m-%d'),
         'year': target_year,
         'metric_keys': _METRIC_KEYS,
@@ -1962,7 +1964,7 @@ def export_two_year_comparison_detail_xlsx(include_personal=True, fixed_cutoff_d
     check_fields = (
         ('base_raw', '基础台账'),
         ('trade_module_override', '商贸/配件基础汇总覆盖'),
-        ('shipment_override', '2025发货额覆盖'),
+        ('shipment_override', '历史发货额覆盖'),
         ('included_grand', '计入国际总计'),
         ('excluded_extra', '不计入国际总计追加'),
     )
@@ -2068,7 +2070,7 @@ def export_two_year_comparison_detail_xlsx(include_personal=True, fixed_cutoff_d
         ('', False),
         ('《模块金额拆分》口径：', True),
         ('每一行为一个年份 + 大区 + 模块；“签订、排产、发货、回款”各占一组列，金额单位均为万元。', False),
-        ('基础采用值：基础台账（ledger）及报表a/b原始基础金额；商贸模块使用商贸汇总覆盖，配件模块仅在基础值为0时用配件汇总兜底；2025发货额按原口径覆盖。', False),
+        ('基础采用值：基础台账（ledger）及报表a/b原始基础金额；商贸模块使用商贸汇总覆盖，配件模块仅在基础值为0时用配件汇总兜底；历史发货额按原口径覆盖。', False),
         ('改造追加：改造合同按国家映射追加到目标模块的对应指标金额；不计入国际总计，不加台数。', False),
         ('配件追加：报表a/b个人业绩按个人模块追加的对应指标金额；不计入国际总计；报表a/b基础行已在配件模块。', False),
         ('商贸追加：cc_trade_company_summary 模块汇总追加的对应指标金额；不计入国际总计。', False),
@@ -2080,7 +2082,7 @@ def export_two_year_comparison_detail_xlsx(include_personal=True, fixed_cutoff_d
         ('', False),
         ('《覆盖与总计核对》口径：', True),
         ('基础台账：台账合同（ledger）及报表a/b原始基础金额，元÷10000，未取整。', False),
-        ('商贸/配件基础汇总覆盖、2025发货额覆盖：仅记录实际生效的覆盖值；覆盖不是追加。', False),
+        ('商贸/配件基础汇总覆盖、历史发货额覆盖：仅记录实际生效的覆盖值；覆盖不是追加。', False),
         ('计入国际总计 = 基础采用值 + 海外差额 + 安装追加。', False),
         ('不计入国际总计追加 = 改造追加 + 配件追加 + 商贸追加。', False),
         ('', False),

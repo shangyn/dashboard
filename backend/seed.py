@@ -5,6 +5,7 @@ from dashboards.contract_completion.models import (
     LedgerContract, CountryMapping, PaymentCollection, AnnualTarget,
     ScheduleTracking, ShipmentData, ModuleMaster, ModuleAlias
 )
+from dashboards.contract_completion.year_utils import current_data_year
 
 bcrypt = Bcrypt()
 
@@ -101,7 +102,7 @@ def seed_database(app):
             'upload_contract_payment', 'upload_contract_report_a',
             'upload_contract_report_b',
             'upload_contract_trade_data',
-            'upload_contract_trade_data_2025',
+            'upload_contract_trade_data_2027',
             'upload_contract_overseas_diff',
         ]
 
@@ -151,10 +152,11 @@ def _seed_annual_targets():
         module_targets = {key: dict(value) for key, value in ANNUAL_TARGETS.items()}
         region_order = list(REGION_ORDER)
 
+    target_year = current_data_year()
     for (region, module), targets in module_targets.items():
         for field, metric_key in ANNUAL_TARGET_METRIC_KEYS.items():
             db.session.add(AnnualTarget(
-                target_year=2026, region=region, module_name=module,
+                target_year=target_year, region=region, module_name=module,
                 metric_key=metric_key, target_value=targets.get(field, 0) or 0,
             ))
 
@@ -167,7 +169,7 @@ def _seed_annual_targets():
                 sums[metric_key] += targets.get(field, 0) or 0
         for metric_key, total in sums.items():
             db.session.add(AnnualTarget(
-                target_year=2026, region=region, module_name='',
+                target_year=target_year, region=region, module_name='',
                 metric_key=metric_key, target_value=round(total, 2),
             ))
 
@@ -181,7 +183,10 @@ def _migrate_upload_configs():
     from models import UploadConfig
 
     # 1. 停用 generate_data A/B/C/D（台账/报表a/报表b/映射表 不再需要重复上传）
-    deprecated_codes = ['generate_data_A', 'generate_data_B', 'generate_data_C', 'generate_data_D']
+    deprecated_codes = [
+        'generate_data_A', 'generate_data_B', 'generate_data_C', 'generate_data_D',
+        'contract_trade_data_2025', 'contract_shipment_2025',
+    ]
     for code in deprecated_codes:
         cfg = UploadConfig.query.filter_by(code=code).first()
         if cfg and cfg.is_active:
@@ -213,20 +218,29 @@ def _migrate_upload_configs():
             db.session.add(budget)
             print(f'[Seed] 已新增上传配置: generate_data_budget (月度预算表)')
 
-    # 4. 新增 contract_shipment_2025（2025发货额）
+    # 4. 商贸 2026/2027 入口；2025 独立发货上传已停用
     cc_parent = UploadConfig.query.filter_by(code='contract_completion').first()
-    if cc_parent and not UploadConfig.query.filter_by(code='contract_shipment_2025').first():
-        shipment = UploadConfig(
-            parent_id=cc_parent.id,
-            code='contract_shipment_2025',
-            name='发货额(2025)',
-            permission=cc_parent.permission,
-            file_types='.xlsx,.xls',
-            is_active=True,
-            sort_order=60,
-        )
-        db.session.add(shipment)
-        print('[Seed] 已新增上传配置: contract_shipment_2025 (发货额2025)')
+    if cc_parent:
+        trade_2026 = UploadConfig.query.filter_by(code='contract_trade_data').first()
+        if trade_2026:
+            trade_2026.name = '商贸1 2 3数据（2026）'
+            trade_2026.is_active = True
+        if not UploadConfig.query.filter_by(code='contract_trade_data_2027').first():
+            trade_2027 = UploadConfig(
+                parent_id=cc_parent.id,
+                code='contract_trade_data_2027',
+                name='商贸1 2 3数据（2027）',
+                permission=cc_parent.permission,
+                file_types='.xlsx,.xls',
+                is_active=True,
+                sort_order=1,
+            )
+            db.session.add(trade_2027)
+            print('[Seed] 已新增上传配置: contract_trade_data_2027 (商贸数据2027)')
+        accessories = UploadConfig.query.filter_by(code='contract_accessories_payment').first()
+        if accessories:
+            accessories.name = '配件回款（2026/2027）'
+            accessories.is_active = True
 
     # 5. 新增 contract_trade_company_summary（商贸公司合同统计）
     if cc_parent and not UploadConfig.query.filter_by(code='contract_trade_company_summary').first():

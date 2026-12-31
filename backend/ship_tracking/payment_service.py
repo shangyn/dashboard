@@ -35,7 +35,7 @@ FILE_TYPES = {
         'label': '表B 外币回款台账',
         'extensions': ('.xlsx', '.xls'),
         'required': True,
-        'hint': '24-26 年外币回款台账，需包含 2024/2025/2026 三个 sheet',
+        'hint': '24-27 年外币回款台账，需包含 2024/2025/2026/2027 四个 sheet',
     },
     'table_e': {
         'label': '表E 抵佣金明细',
@@ -47,7 +47,7 @@ FILE_TYPES = {
         'label': '表R 人民币回款台账',
         'extensions': ('.xlsx', '.xls'),
         'required': True,
-        'hint': '人民币回款台账，需包含 2025/2026 两个 sheet',
+        'hint': '人民币回款台账，需包含 2025/2026/2027 三个 sheet',
     },
     'exchange_rate': {
         'label': '汇率对应表',
@@ -76,6 +76,11 @@ PAYMENT_CONFIG = {
                 'contract_col': '合同号', 'currency_col': '币种',
                 'tid_col': '梯号', 'remark_col': '备注',
             },
+            2027: {
+                'amount_col': '收款金额', 'fee_col': '实收手续费',
+                'contract_col': '合同号', 'currency_col': '币种',
+                'tid_col': '梯号', 'remark_col': '备注',
+            },
         },
     },
     'table_e': {
@@ -84,7 +89,7 @@ PAYMENT_CONFIG = {
         'currency_col': '币种', 'header_rows': 2,
     },
     'table_r': {
-        'sheets': ['2025', '2026'],
+        'sheets': ['2025', '2026', '2027'],
         'contract_col': '合同号', 'amount_col': '金额',
         'nature_col': '回款性质',
     },

@@ -166,8 +166,8 @@ def build_mapping(wb):
 
     header_map = {
         "country": ["国家"],
-        "module": ["2026年八大区模块", "2026年对应模块", "对应模块"],
-        "region": ["2026八大区", "2026对应大区", "2026九大区"],
+        "module": ["年八大区模块", "年对应模块", "对应模块"],
+        "region": ["年八大区", "年对应大区", "年九大区"],
     }
     cols = find_columns_by_header(ws, header_map)
     print(f"[映射] 列定位: country={cols.get('country')}, module={cols.get('module')}, region={cols.get('region')}")

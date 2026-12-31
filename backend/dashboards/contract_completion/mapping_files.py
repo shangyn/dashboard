@@ -12,6 +12,7 @@ EIGHT_MARKERS = (
     '模块类型',
     '区总',
 )
+EIGHT_YEAR_PATTERN = re.compile(r'20\d{2}年?八大区')
 
 
 def _header_values(path):
@@ -53,7 +54,11 @@ def _header_values(path):
 def mapping_file_kind(path):
     """返回 'eight' 或 'legacy'，用于判断映射表是否为八大区版本。"""
     headers = set(_header_values(path))
-    return 'eight' if any(marker in headers for marker in EIGHT_MARKERS) else 'legacy'
+    is_eight = (
+        any(marker in headers for marker in EIGHT_MARKERS)
+        or any(EIGHT_YEAR_PATTERN.search(value) for value in headers)
+    )
+    return 'eight' if is_eight else 'legacy'
 
 
 def _target_kind():

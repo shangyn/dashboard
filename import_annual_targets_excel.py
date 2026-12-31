@@ -12,6 +12,7 @@
 """
 import argparse
 import datetime
+import glob
 import math
 import os
 import sqlite3
@@ -21,7 +22,16 @@ from pathlib import Path
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 BACKEND_DIR = os.path.join(ROOT_DIR, 'backend')
 DEFAULT_DB = os.path.join(BACKEND_DIR, 'instance', 'system.db')
-DEFAULT_XLSX = os.path.join(ROOT_DIR, '数据源', '2026.12.21八大区指标.xlsx')
+
+
+def _latest_indicator_xlsx():
+    matches = sorted(glob.glob(os.path.join(ROOT_DIR, '数据源', '*八大区指标.xlsx')))
+    if matches:
+        return matches[-1]
+    return os.path.join(ROOT_DIR, '数据源', '八大区指标.xlsx')
+
+
+DEFAULT_XLSX = _latest_indicator_xlsx()
 
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
@@ -383,7 +393,7 @@ def main():
     parser = argparse.ArgumentParser(description='从八大区指标 Excel 导入 cc_annual_target')
     parser.add_argument('--file', default=DEFAULT_XLSX, help='指标 Excel 路径')
     parser.add_argument('--db', default='', help='SQLite 文件路径或 sqlite:/// URL')
-    parser.add_argument('--year', type=int, default=2026, help='目标年份，默认 2026')
+    parser.add_argument('--year', type=int, default=datetime.date.today().year, help='目标年份，默认当前年份')
     parser.add_argument('--apply', action='store_true', help='确认写库，默认只预览')
     parser.add_argument('--skip-category', action='store_true', help='只导入指标，不更新模块级别')
     parser.add_argument('--allow-extra-modules', action='store_true', help='允许正式库存在指标表之外的活跃模块')

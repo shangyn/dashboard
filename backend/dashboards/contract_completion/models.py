@@ -9,6 +9,7 @@
 """
 from datetime import datetime
 from models import db
+from dashboards.contract_completion.year_utils import current_data_year
 
 
 class LedgerContract(db.Model):
@@ -113,7 +114,7 @@ class TradeModuleData(db.Model):
     __tablename__ = 'cc_trade_module_data'
 
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)
-    data_year = db.Column(db.Integer, index=True, default=2026)           # 数据年份
+    data_year = db.Column(db.Integer, index=True, default=current_data_year)  # 数据年份
     module_name = db.Column(db.String(50))                                 # 模块名（商贸1/商贸2/商贸3）
     sign_amount = db.Column(db.Float, default=0.0)                        # 签订额（元）
     payment_amount = db.Column(db.Float, default=0.0)                     # 回款额（元）
@@ -132,7 +133,7 @@ class TradeCompanySummary(db.Model):
     __tablename__ = 'cc_trade_company_summary'
 
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)
-    data_year = db.Column(db.Integer, index=True, default=2026)           # 数据年份（Excel A1）
+    data_year = db.Column(db.Integer, index=True, default=current_data_year)  # 数据年份（Excel A1）
     module_name = db.Column(db.String(100), index=True)                    # 模块名
     sign_amount = db.Column(db.Float, default=0.0)                        # 签订额（元）
     payment_amount = db.Column(db.Float, default=0.0)                     # 回款额（元）
@@ -147,11 +148,11 @@ class TradeCompanySummary(db.Model):
 
 
 class InstallModuleData(db.Model):
-    """安装台账模块汇总数据 — 从安装台账.xlsx「模块汇总」上传（2026年签订/排产/发货、2025/2026年回款）。"""
+    """安装台账模块汇总数据 — 从安装台账.xlsx「模块汇总」上传（按表头年份识别）。"""
     __tablename__ = 'cc_install_module_data'
 
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)
-    data_year = db.Column(db.Integer, index=True, default=2026)
+    data_year = db.Column(db.Integer, index=True, default=current_data_year)
     module_name = db.Column(db.String(100), index=True)
     sign_amount = db.Column(db.Float, default=0.0)
     schedule_amount = db.Column(db.Float, default=0.0)
@@ -166,7 +167,7 @@ class InstallModuleData(db.Model):
 
 
 class ShipmentData(db.Model):
-    """2025发货额数据 — 从 2025发货额.xlsx 上传（按模块全量替换指定年份）
+    """历史发货额数据（2025 口径），仅用于兼容已有 2026 对比结果。
 
     每行 = 一个模块一年发货台数/发货额
     单位：发货额（人民币，元）；台数（台）
@@ -174,7 +175,7 @@ class ShipmentData(db.Model):
     __tablename__ = 'cc_shipment_data'
 
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)
-    data_year = db.Column(db.Integer, index=True, default=2025)           # 数据年份
+    data_year = db.Column(db.Integer, index=True, default=2025)  # 历史年份
     module_name = db.Column(db.String(100), index=True)                    # 模块名（Excel E列）
     ship_units = db.Column(db.Integer, default=0)                          # 发货台数（Excel G列）
     ship_amount = db.Column(db.Float, default=0.0)                         # 发货额（人民币，元）（Excel I列）
@@ -195,7 +196,7 @@ class OverseasDiff(db.Model):
     __tablename__ = 'cc_overseas_diff'
 
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)
-    data_year = db.Column(db.Integer, index=True, default=2026)           # 数据年份
+    data_year = db.Column(db.Integer, index=True, default=current_data_year)  # 数据年份
     module_name = db.Column(db.String(100), index=True)                    # 模块名
     sign_diff = db.Column(db.Float, nullable=True)                         # 签订海外差额（万元）
     schedule_diff = db.Column(db.Float, nullable=True)                     # 排产海外差额（万元）
@@ -261,7 +262,7 @@ class AnnualTarget(db.Model):
     __tablename__ = 'cc_annual_target'
 
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)
-    target_year = db.Column(db.Integer, index=True, default=2026)         # 目标年份
+    target_year = db.Column(db.Integer, index=True, default=current_data_year)  # 目标年份
     region = db.Column(db.String(50), index=True)                          # 大区
     module_name = db.Column(db.String(100), default='')                    # 模块名（空=大区级指标）
     metric_key = db.Column(db.String(50))                                  # 指标标识

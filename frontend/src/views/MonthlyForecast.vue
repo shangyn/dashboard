@@ -115,7 +115,7 @@
 
       <div class="mf-panel">
         <div class="mf-panel-head">
-          <span class="mf-panel-title">发货候选（组A日期为空；已排产，或 2026 年签订未排产；已排除已发货及已作废合同梯号）</span>
+          <span class="mf-panel-title">发货候选（组A日期为空；已排产，或 2026-2027 年签订未排产；已排除已发货及已作废合同梯号）</span>
           <span class="mf-panel-count">
             共 {{ filteredCandidates.length }} 条
             <span class="mf-hint">全量：已排产 {{ scheduledCount }} / 未排产 {{ unplannedCount }}</span>

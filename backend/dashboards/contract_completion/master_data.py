@@ -22,6 +22,7 @@ from dashboards.contract_completion.constants import (
     REGION_ORDER,
     TRADE_MODULES_ORDER,
 )
+from dashboards.contract_completion.year_utils import current_data_year
 
 
 METRIC_FIELDS = (
@@ -621,7 +622,9 @@ def _annual_targets_from_db_rows(rows):
     return dict(result)
 
 
-def get_annual_targets(year=2026):
+def get_annual_targets(year=None):
+    if year is None:
+        year = current_data_year()
     if not has_app_context():
         master_count = _direct_rows(
             "SELECT COUNT(*) AS total FROM cc_module_master"

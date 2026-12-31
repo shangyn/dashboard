@@ -23,13 +23,13 @@ from dashboards.contract_completion import master_data as md
 
 GAIZAO_MODULE = '改造'
 
-# 2026 年签订且尚未排产的合同也进入候选池
+# 2026-2027 年签订且尚未排产的合同也进入候选池
 UNPLANNED_SIGN_START = date(2026, 1, 1)
-UNPLANNED_SIGN_END = date(2027, 1, 1)
+UNPLANNED_SIGN_END = date(2028, 1, 1)
 
-# 改造梯候选只保留 2026 年签订的合同，避免历史改造项目长期占用候选池。
+# 改造梯候选只保留 2026-2027 年签订的合同，避免历史改造项目长期占用候选池。
 GAIZAO_SIGN_START = date(2026, 1, 1)
-GAIZAO_SIGN_END = date(2027, 1, 1)
+GAIZAO_SIGN_END = date(2028, 1, 1)
 
 
 # 月份工具
@@ -252,7 +252,7 @@ def _ship_within_month(value, data_month):
 
 def list_candidates(module_name, data_month=None, keyword=None):
     """发货候选池：组A日期为空 + 未作废 + 台账来源
-    排产条件：已排产，或 2026 年签订且排产日期为空
+    排产条件：已排产，或 2026-2027 年签订且排产日期为空
     额外：整梯发货日期（台账 AV 列）晚于填报月份的梯号不进候选（空值保留）
     额外：全部历史已发货梯号不进候选
     排序：排产日期倒序（日期近的在前），同日按合同号 / 梯号数字升序

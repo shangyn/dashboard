@@ -2,12 +2,12 @@
   <div class="cc-page">
     <!-- 顶部信息栏 -->
     <div class="cc-topbar">
-      <h2 class="cc-title">2026年国际市场运营系统合同完成情况</h2>
+      <h2 class="cc-title">{{ selectedYear }}年国际市场运营系统合同完成情况</h2>
       <div class="cc-topbar-right">
         <span class="cc-date">数据截止：{{ dataDate }}</span>
         <el-select v-model="selectedYear" size="small" style="width:90px" @change="onFilterChange">
           <el-option :value="2026" label="2026" />
-          <el-option :value="2025" label="2025" />
+          <el-option :value="2027" label="2027" />
         </el-select>
         <el-select v-model="selectedRegion" size="small" style="width:120px" clearable placeholder="全部大区" @change="onRegionChange">
           <el-option v-for="r in regions" :key="r" :label="r" :value="r" />
@@ -79,6 +79,8 @@
             <el-tab-pane label="业务员表" name="sheet3">
               <TableSheet3
                 :salespersons="spData?.salespersons || []"
+                :yearPrev="spData?.year_prev"
+                :yearCurr="spData?.year_curr"
                 :loading="loading"
               />
             </el-tab-pane>
@@ -106,7 +108,9 @@ const loading = ref(false)
 const activeView = ref('chart')
 const activeSheet = ref('sheet1')
 const selectedRegion = ref(null)
-const selectedYear = ref(2026)
+const currentYear = new Date().getFullYear()
+const salespersonComparisonYear = 2027
+const selectedYear = ref(currentYear >= 2027 ? 2027 : 2026)
 const dataDate = ref('--')
 const unmatchedCount = ref(0)
 const regions = ref([])
@@ -132,7 +136,7 @@ async function fetchAll() {
     const [rRes, mRes, sRes, statusRes] = await Promise.all([
       getRegionSummary(year, region),
       getModuleDetail(year, region),
-      getSalespersonComparison(year, region),
+      getSalespersonComparison(salespersonComparisonYear, region),
       getDataStatus(),
     ])
 

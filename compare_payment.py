@@ -1,10 +1,14 @@
 """
-配件回款 vs 财务 合同回款对比（2026年）
+配件回款 vs 财务 合同回款对比（默认当前年）
 输出金额不一致的合同号
 """
+import datetime
+
 import pandas as pd
 
 TOLERANCE = 1.0  # ±1元以内算一致
+YEAR = datetime.date.today().year
+YEAR_START = f'{YEAR}-01-01'
 
 # ── 1. 读取配件回款.xls ─────────────────────────────────
 df_parts = pd.read_excel('配件回款.xls', sheet_name='Sheet_1', header=None, skiprows=3)
@@ -13,21 +17,21 @@ df_parts.columns = [
     '回款额原币', '回款额本币', '回款日期', '模板', '币种', '备注'
 ]
 
-# 筛选：模板 ∈ {配件-1, 配件-2}，回款日期 >= 2026-01-01
+# 筛选：模板 ∈ {配件-1, 配件-2}，回款日期 >= 当前年1月1日
 df_parts = df_parts[df_parts['模板'].isin(['配件-1', '配件-2'])].copy()
 df_parts['回款日期_dt'] = pd.to_datetime(df_parts['回款日期'], errors='coerce')
-df_parts = df_parts[df_parts['回款日期_dt'] >= '2026-01-01'].copy()
+df_parts = df_parts[df_parts['回款日期_dt'] >= YEAR_START].copy()
 df_parts['金额'] = pd.to_numeric(df_parts['回款额本币'], errors='coerce').fillna(0)
-print(f'配件回款 2026年记录数: {len(df_parts)}')
+print(f'配件回款 {YEAR}年记录数: {len(df_parts)}')
 
 # ── 2. 读取财务.xlsx ─────────────────────────────────────
 df_finance = pd.read_excel('财务.xlsx', sheet_name='sheet1')
 df_finance.columns = ['数据号', '合同编号', '原币发生额', '本币发生额', '发生日期', '凭证号']
 
 df_finance['发生日期_dt'] = pd.to_datetime(df_finance['发生日期'], errors='coerce')
-df_finance = df_finance[df_finance['发生日期_dt'] >= '2026-01-01'].copy()
+df_finance = df_finance[df_finance['发生日期_dt'] >= YEAR_START].copy()
 df_finance['金额'] = pd.to_numeric(df_finance['本币发生额'], errors='coerce').fillna(0)
-print(f'财务 2026年记录数: {len(df_finance)}')
+print(f'财务 {YEAR}年记录数: {len(df_finance)}')
 
 # ── 3. 配件回款按合同号汇总 ─────────────────────────────
 # 记录每个合同号出现在哪些模板
@@ -71,7 +75,7 @@ mismatch = merged[(merged['_merge'] == 'both') & (~merged['是否一致'])]
 only_one  = merged[merged['_merge'] != 'both']
 
 print('\n' + '=' * 80)
-print('                    合同回款对比结果（2026年）')
+print(f'                    合同回款对比结果（{YEAR}年）')
 print('=' * 80)
 print(f'\n总览:')
 print(f'  配件回款: {len(parts_agg)} 个合同号, {parts_agg["配件回款总额"].sum():,.2f} 元')

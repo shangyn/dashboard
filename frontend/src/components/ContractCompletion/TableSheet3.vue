@@ -17,13 +17,13 @@
             <th colspan="2">回款</th>
           </tr>
           <tr>
-            <th class="sub-h">2025</th><th class="sub-h">2026</th><th class="sub-h">增减%</th>
-            <th class="sub-h">2025</th><th class="sub-h">2026</th><th class="sub-h">增减%</th>
-            <th class="sub-h">2025</th><th class="sub-h">2026</th><th class="sub-h">增减%</th>
-            <th class="sub-h">2025</th><th class="sub-h">2026</th><th class="sub-h">增减%</th>
-            <th class="sub-h">2025</th><th class="sub-h">2026</th><th class="sub-h">增减%</th>
-            <th class="sub-h">2025</th><th class="sub-h">2026</th><th class="sub-h">增减%</th>
-            <th class="sub-h">2025</th><th class="sub-h">2026</th>
+            <th class="sub-h">{{ yearPrev }}</th><th class="sub-h">{{ yearCurr }}</th><th class="sub-h">增减%</th>
+            <th class="sub-h">{{ yearPrev }}</th><th class="sub-h">{{ yearCurr }}</th><th class="sub-h">增减%</th>
+            <th class="sub-h">{{ yearPrev }}</th><th class="sub-h">{{ yearCurr }}</th><th class="sub-h">增减%</th>
+            <th class="sub-h">{{ yearPrev }}</th><th class="sub-h">{{ yearCurr }}</th><th class="sub-h">增减%</th>
+            <th class="sub-h">{{ yearPrev }}</th><th class="sub-h">{{ yearCurr }}</th><th class="sub-h">增减%</th>
+            <th class="sub-h">{{ yearPrev }}</th><th class="sub-h">{{ yearCurr }}</th><th class="sub-h">增减%</th>
+            <th class="sub-h">{{ yearPrev }}</th><th class="sub-h">{{ yearCurr }}</th>
           </tr>
         </thead>
         <tbody>
@@ -69,6 +69,8 @@
 <script setup>
 const props = defineProps({
   salespersons: { type: Array, default: () => [] },
+  yearPrev: { type: Number, default: 2026 },
+  yearCurr: { type: Number, default: 2027 },
   loading: { type: Boolean, default: false },
 })
 
